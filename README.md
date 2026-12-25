@@ -28,6 +28,9 @@
 - **안전장치**: `roles/{uid}` 는 규칙상 `.write:false` (Firebase Console 전용), admin 계정 차단/타임아웃 불가(anti-lockout), `subadmin` 은 권한 매트릭스(`permissions`)로만 제한(노트·기록 읽기 불가), 점검 모드(읽기 전용), 권한 변경 시 비밀번호 재인증, `adminLogs`/`accessLogs` append-only 감사 기록
 - **저작권 푸터**: `/` · `/admin/` · `/share/` 하단에 Holiday-Celebrate 와 동일한 한 줄 `© 2026 Jeong Jae Yun. All rights reserved.` (`footer.site-copyright`, 10px · opacity .5 · nowrap)
 - **이메일 일치 검사**: `users`·`userDirectory`·`emailIndex`·`signupPending` 쓰기는 `auth.token.email` 과 대소문자 무시(`toLowerCase()`)로 비교
+- **노트 작업성 기능 17종 (2026-12-25)**: ① 노트 검색(제목·섹션·본문·링크·태그) & 정렬(고정 우선/최근 수정순/생성순/제목순) ② 개인 고정 `userNotes/{uid}/{id}.pinned`(노트 편집 기록을 오염시키지 않음) ③ 색상 라벨(`notes.label` enum none/indigo/emerald/amber/rose/sky) + 짧은 태그(`notes.tag` ≤20자, 꺽쇠 금지) ④ `Ctrl/Cmd+S` 저장 · `Esc` 닫기/집중 모드 종료 ⑤ 편집기·뷰어 실시간 글자/단어/줄 카운터 ⑥ 노트 복제(`(복사본)`, 모드·라벨·태그·활성 섹션/링크 복사, `note.create` 기록) ⑦ `.md`/`.txt` 내보내기 + 클립보드 복사 ⑧ 전역 공지 배너(`settings/noticeBanner` + `noticeBannerEnabled`, `/` 와 `/share/` — 비로그인 게스트는 이 두 공지만 공개 읽기) ⑨ 관리자 접속 기록/운영 로그 CSV(UTF-8 BOM + `'` 수식 주입 무력화) ⑩ 관리자 전체 JSON 백업(비밀값 제외 스냅샷, 재인증) + 일괄 잠금/해제 ⑪ 빠른 노트 템플릿 6종(빈 노트·통노트·회의록·스터디 정리·체크리스트·아이디어 메모) ⑫ 뷰어 체크박스 `- [ ]` ↔ `- [x]` 클릭 토글(권한·잠금·읽기 전용 존중) ⑬ XSS-안전 마크다운 라이트 미리보기(이스케이프 후 규칙 적용) ⑭ 집중 읽기 모드 ⑮ 링크 일괄 복사/전체 열기(5개 이상 `confirm`) ⑯ 인쇄/PDF 뷰(`@media print`) ⑰ 휴지통 일괄 복구(소프트 복구 전용, 한도 검사)
+- **관리자 3종 (2026-12-25)**: ⑱ 개요 최근 7일 활동 차트(Inline SVG, Asia/Seoul 날짜, 외부 JS 0) ⑲ 빠른 복사 알약(UID·노트 ID·공개 링크) ⑳ 전체 노트 고급 필터(통노트/섹션·잠금·외부 링크·공유·강제 개설) + 일괄 잠금/해제·휴지통/복구
+- **관리자 비밀번호 재인증 게이트**: 권한 관리 저장 · 일괄 잠금/해제 · 일괄 휴지통/복구 · 전체 JSON 백업 · 소유권 이전 · Kill Switch · 강제 공유 해제 · 외부 공개 링크 해제 · 점검 모드 전환 · 전역 공지 배너 저장 모두 모달에서 어떤 작업인지 밝히고 `reauthenticateWithCredential` 로 확인한다. 실패 시 `admin.reauth_fail`(권한 관리는 `perm.reauth_fail`) 로그, 비밀번호는 확인 직후 버리고 어디에도 로그/저장하지 않는다
 
 ## 파일 구조
 

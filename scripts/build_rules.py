@@ -442,6 +442,18 @@ settings = {
         ".write": "newData.exists() && " + ADMIN,
         ".validate": "newData.isString() && newData.val().length <= 200",
     },
+    # 전역 공지 배너: 로그인 없이도 /share/ 게스트 페이지에 보여야 하므로 이 두 자식만 공개 읽기 허용
+    # (settings 부모 .read 는 auth != null 유지 → 비로그인은 이 두 필드 외 settings 읽기 불가)
+    "noticeBanner": {
+        ".read": True,
+        ".write": "newData.exists() && " + ADMIN,
+        ".validate": "newData.isString() && newData.val().length <= 300",
+    },
+    "noticeBannerEnabled": {
+        ".read": True,
+        ".write": "newData.exists() && " + ADMIN,
+        ".validate": "newData.isBoolean()",
+    },
     "realtimeLimits": {
         ".write": "newData.exists() && " + ADMIN,
         ".validate": (
@@ -747,7 +759,9 @@ userShareInbox = {
 
 # ── notes ────────────────────────────────────────────────────────────────────
 NOTE_REQUIRED = ["ownerUid", "ownerEmail", "title", "sections", "revNumber", "createdAt", "updatedAt", "createdBy", "updatedBy", "deleted"]
-NOTE_OPTIONAL = ["links", "deletedAt", "deletedBy", "previousOwnerUid", "transferredAt", "forcedOpen", "createdByAdmin", "locked", "lockReason", "lockedBy", "lockedAt", "publicSlug", "singleMode"]
+NOTE_OPTIONAL = ["links", "deletedAt", "deletedBy", "previousOwnerUid", "transferredAt", "forcedOpen", "createdByAdmin", "locked", "lockReason", "lockedBy", "lockedAt", "publicSlug", "singleMode", "label", "tag"]
+NOTE_LABEL_RE = r"^(none|indigo|emerald|amber|rose|sky)$"
+NOTE_TAG_RE = r"^[^<>]{0,20}$"
 
 SNIP_VALIDATE_MAIN = (
     "newData.exists() && newData.hasChildren(['title','deleted']) "
@@ -833,6 +847,9 @@ note_validate = (
     + " && " + opt_bool_true("forcedOpen") + " && " + opt_str("createdByAdmin", 64) + " "
     + "&& " + opt_bool("locked") + " && " + opt_str("lockReason", 200) + " && " + opt_str("lockedBy", 64) + " && " + opt_ts("lockedAt") + " "
     + "&& " + opt_bool("singleMode") + " "
+    # 색상 라벨(열거형) + 짧은 태그(≤20자, 꺾쇠 금지) — 선택 필드
+    + "&& (!newData.child('label').exists() || (newData.child('label').isString() && newData.child('label').val().matches(/" + NOTE_LABEL_RE + "/))) "
+    + "&& " + opt_str("tag", 20) + " && (!newData.child('tag').exists() || newData.child('tag').val().matches(/" + NOTE_TAG_RE + "/)) "
     "&& (newData.child('locked').val() !== true || (newData.child('lockedBy').isString() && newData.child('lockedAt').isNumber() && newData.child('lockedAt').val() > 0)) "
     "&& (newData.child('locked').val() === true || (!newData.child('lockReason').exists() || newData.child('lockReason').isString())) "
     "&& (data.exists() === false || newData.child('forcedOpen').val() === data.child('forcedOpen').val() || (" + ADMIN + " && newData.child('forcedOpen').val() === true)) "
@@ -1014,13 +1031,14 @@ noteHistory = {
 
 # ── userNotes (소유 인덱스 — 소유권 이전 시에도 소프트 상태 변경) ─────────────
 UN_FIELDS = ["active", "deleted", "updatedAt"]
-UN_OPTIONAL = ["transferred", "transferredTo", "transferredFrom"]
+UN_OPTIONAL = ["transferred", "transferredTo", "transferredFrom", "pinned"]
 
 un_validate = (
     "$uid.matches(/" + ID_RE + "/) && $noteId.matches(/" + ID_RE + "/) && newData.exists() "
     "&& newData.hasChildren(['active','deleted','updatedAt']) "
     "&& newData.child('active').isBoolean() && newData.child('deleted').isBoolean() "
     "&& newData.child('updatedAt').isNumber() && newData.child('updatedAt').val() === now "
+    "&& " + opt_bool("pinned") + " "
     "&& " + opt_bool_true("transferred") + " && " + opt_str("transferredTo", 64) + " && " + opt_str("transferredFrom", 64) + " "
     "&& (newData.child('active').val() !== true || newData.child('deleted').val() === false) "
     "&& (newData.child('deleted').val() !== true || (newData.child('active').val() === false && newData.child('updatedAt').isNumber())) "
@@ -1033,6 +1051,11 @@ un_write = (
     "(auth.uid === $uid && data.exists() === false && newData.child('active').val() === true && newData.child('deleted').val() === false "
     + " && !newData.child('transferred').exists() && !newData.child('transferredTo').exists() && !newData.child('transferredFrom').exists() "
     + " && " + can_admin("createNote") + ") "
+    # 소유자: 고정(pinned) 토글 등 개인 인덱스 갱신 — active/deleted 상태 변경 불가, transferred 메타 금지
+    + "|| (auth.uid === $uid && data.exists() === true && data.child('active').val() === true && data.child('deleted').val() === false "
+    + " && newData.child('active').val() === true && newData.child('deleted').val() === false "
+    + " && " + ACTIVE + " && " + can("createNote") + " "
+    + " && !newData.child('transferred').exists() && !newData.child('transferredTo').exists() && !newData.child('transferredFrom').exists())"
     # ADMIN: 소유권 이전/인덱스 복구 등
     "|| (" + ADMIN + " && newData.child('transferredFrom').val() !== $uid)"
     ")"
@@ -1222,6 +1245,8 @@ ADMIN_LOG_EVENTS = [
     "maintenance.toggle", "admin.export_accounts_csv", "limit.request", "limit.approve", "limit.reject",
     "admin.bulk_limit_update", "admin.bulk_rt_limit_update",
     "share.perm_change_request", "share.perm_change_approve", "share.perm_change_reject", "share.perm_change_auto", "publiclink.create", "publiclink.update", "publiclink.revoke", "signup.admin_self_approve",
+    "admin.reauth_fail", "admin.export_json", "admin.export_access_csv", "admin.export_logs_csv",
+    "admin.bulk_lock", "admin.bulk_unlock", "admin.bulk_trash", "admin.bulk_restore",
 ]
 ADMIN_ONLY_LOG_EVENTS = [
     "share.admin_approve", "share.admin_reject", "share.force", "share.force_revoke", "share.perms_update",
@@ -1233,6 +1258,8 @@ ADMIN_ONLY_LOG_EVENTS = [
     "maintenance.toggle", "admin.export_accounts_csv", "limit.approve", "limit.reject",
     "admin.bulk_limit_update", "admin.bulk_rt_limit_update",
     "share.perm_change_approve", "share.perm_change_reject", "publiclink.create", "publiclink.update", "publiclink.revoke", "signup.admin_self_approve",
+    "admin.reauth_fail", "admin.export_json", "admin.export_access_csv", "admin.export_logs_csv",
+    "admin.bulk_lock", "admin.bulk_unlock", "admin.bulk_trash", "admin.bulk_restore",
 ]
 
 log_validate = (

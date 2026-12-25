@@ -106,6 +106,7 @@
 
     <!-- 워크스페이스 -->
     <section id="viewWorkspace" hidden>
+      <div class="notice-banner" id="noticeBanner" hidden><span class="notice-banner-icon" aria-hidden="true">📢</span><span class="notice-banner-text" id="noticeBannerText"></span></div>
       <div class="maintenance-banner" id="maintenanceBanner" hidden>🛠️ <span id="maintenanceText">현재 긴급 점검(읽기 전용) 모드입니다. 관리자만 편집할 수 있어요.</span></div>
       <div class="dashboard-intro">
         <div>
@@ -140,6 +141,20 @@
 
       <div class="workspace-grid">
         <aside class="panel note-list-panel" id="noteListPanel">
+          <div class="note-list-tools" id="noteListTools">
+            <input type="text" id="noteSearch" placeholder="노트 검색 (제목·본문·링크·태그)" maxlength="100" autocomplete="off" aria-label="노트 검색">
+            <select id="noteSort" aria-label="노트 정렬">
+              <option value="pinned">고정 우선</option>
+              <option value="updated">최근 수정순</option>
+              <option value="created">생성순</option>
+              <option value="title">제목순</option>
+            </select>
+          </div>
+          <div class="bulk-mini-bar" id="trashBulkBar" hidden>
+            <label class="check"><input type="checkbox" id="trashSelectAll"> 전체 선택</label>
+            <span class="muted-note" id="trashSelCount" style="margin:0">0개 선택</span>
+            <button type="button" class="btn-glass-success btn-xs" id="btnTrashBulkRestore">선택 복구</button>
+          </div>
           <div id="noteList" class="note-list"></div>
           <div id="noteListEmpty" class="empty-state" hidden>
             <div class="empty-icon">📝</div>
@@ -163,9 +178,12 @@
                 <span class="badge badge-red" id="viewerLockedBadge" hidden>🔒 잠김</span>
                 <span class="badge badge-indigo" id="viewerPublicBadge" hidden>🌍 외부 공개</span>
                 <span class="badge badge-amber" id="viewerRtBadge" hidden>실시간 편집 중</span>
+                <span class="badge badge-amber" id="viewerPinnedBadge" hidden>📌 고정</span>
+                <span id="viewerLabelChip"></span>
               </div>
               <h2 id="viewerTitle"></h2>
               <p class="viewer-meta" id="viewerMeta"></p>
+              <p class="note-stats" id="viewerStats"></p>
             </div>
             <div class="rt-banner" id="viewerRtBanner" hidden>
               <span>🟢 다른 사람이 실시간 편집 중이에요.</span>
@@ -174,7 +192,13 @@
             <div class="presence-row" id="viewerPresence"></div>
             <div id="viewerSections" class="viewer-sections"></div>
             <div id="viewerLinksWrap" class="viewer-links-wrap">
-              <h3>🔗 링크</h3>
+              <div class="viewer-links-head">
+                <h3>🔗 링크</h3>
+                <div class="link-tools">
+                  <button type="button" class="btn-glass btn-xs" id="btnCopyLinks">링크 일괄 복사</button>
+                  <button type="button" class="btn-glass btn-xs" id="btnOpenAllLinks">전체 열기</button>
+                </div>
+              </div>
               <div id="viewerLinks" class="viewer-links"></div>
             </div>
             <div class="viewer-actions" id="viewerActions">
@@ -184,6 +208,16 @@
               <button class="btn-glass-danger" id="btnDeleteNote">휴지통으로</button>
               <button class="btn-glass-success" id="btnRestoreNote" hidden>복구</button>
               <button class="btn-glass btn-sm" id="btnAdminHistory" hidden>편집 기록 보기</button>
+            </div>
+            <div class="viewer-tools" id="viewerTools">
+              <button type="button" class="btn-glass btn-sm" id="btnPinNote">📌 고정</button>
+              <button type="button" class="btn-glass btn-sm" id="btnMdPreview">마크다운 미리보기</button>
+              <button type="button" class="btn-glass btn-sm" id="btnFocusMode">집중 읽기</button>
+              <button type="button" class="btn-glass btn-sm" id="btnDuplicateNote">노트 복제</button>
+              <button type="button" class="btn-glass btn-sm" id="btnExportMd">.md 내보내기</button>
+              <button type="button" class="btn-glass btn-sm" id="btnExportTxt">.txt 내보내기</button>
+              <button type="button" class="btn-glass btn-sm" id="btnCopyNote">텍스트 복사</button>
+              <button type="button" class="btn-glass btn-sm" id="btnPrintNote">인쇄 / PDF</button>
             </div>
             <p class="inline-hint rt-solo-notice" id="viewerRtSoloNotice" hidden>공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요. 혼자 쓰는 노트는 일반 편집을 이용해 주세요.</p>
             <p class="inline-hint" id="viewerPermHint" hidden></p>
@@ -217,9 +251,16 @@
             <div class="editor-head">
               <div class="editor-head-top">
                 <label for="editTitle">제목</label>
-                <button type="button" class="btn-glass btn-sm" id="btnToggleSingleMode">통으로 쓰기 (섹션 해제)</button>
+                <div class="editor-head-actions">
+                  <button type="button" class="btn-glass btn-sm" id="btnEditorPreview">미리보기</button>
+                  <button type="button" class="btn-glass btn-sm" id="btnToggleSingleMode">통으로 쓰기 (섹션 해제)</button>
+                </div>
               </div>
               <input type="text" id="editTitle" placeholder="노트 제목" maxlength="200">
+            </div>
+            <div class="editor-meta-row" id="editorMetaRow">
+              <div class="field-group"><label for="editLabel">색상 라벨</label><select id="editLabel"></select></div>
+              <div class="field-group"><label for="editTag">짧은 태그 (최대 20자)</label><input type="text" id="editTag" maxlength="20" placeholder="예: 학교"></div>
             </div>
             <div class="editor-block" id="editSectionsBlock">
               <div class="editor-block-head"><h3>섹션</h3><button class="btn-glass btn-sm" id="btnAddSection">＋ 섹션 추가</button></div>
@@ -234,6 +275,8 @@
               <div id="editLinks" class="edit-links"></div>
               <p class="muted-note" style="margin-top:6px">링크 주소는 http:// 또는 https:// 로 시작해야 해요. (javascript:·data: 주소는 저장되지 않아요)</p>
             </div>
+            <p class="note-stats" id="editStats">0자 · 0단어 · 0줄</p>
+            <div class="edit-preview md-body" id="editPreview" hidden></div>
             <div class="status-message error" id="editMsg" hidden></div>
             <div class="viewer-actions">
               <button class="btn-glass-primary" id="btnSaveNote">저장</button>

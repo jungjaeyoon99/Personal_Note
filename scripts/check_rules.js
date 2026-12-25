@@ -311,7 +311,11 @@ setGroup('static');
   check('share realtime requires edit in validate', JSON.stringify(R.noteShares.$noteId.$targetUid['.validate']).includes("newData.child('perms').child('realtime').val() !== true || newData.child('perms').child('edit').val() === true") && JSON.stringify(R.noteShares.$noteId.$targetUid['.validate']).includes("newData.child('pendingPerms').child('realtime').val() !== true || newData.child('pendingPerms').child('edit').val() === true"));
   check('noteShares $targetUid write includes forcedRevoke ADMIN guard', R.noteShares.$noteId.$targetUid['.write'].includes('forcedRevoke'));
   check('users parent .read ADMIN only', R.users['.read'].includes("val() === 'admin'") && !R.users['.read'].includes('subadmin'));
-  check('settings children write ADMIN only', ['maxNotesPerUser', 'autoApproveSignup', 'autoApproveShare', 'maintenanceMode'].every((k) => R.settings[k]['.write'].includes("val() === 'admin'")));
+  check('settings children write ADMIN only', ['maxNotesPerUser', 'autoApproveSignup', 'autoApproveShare', 'maintenanceMode', 'noticeBanner', 'noticeBannerEnabled'].every((k) => R.settings[k]['.write'].includes("val() === 'admin'")));
+  check('settings noticeBanner/noticeBannerEnabled public read (for /share/ guests) but other settings stay auth-only', R.settings.noticeBanner['.read'] === true && R.settings.noticeBannerEnabled['.read'] === true && R.settings['.read'] === 'auth != null' && R.settings.maxNotesPerUser['.read'] === undefined && R.settings.maintenanceMode['.read'] === undefined);
+  check('note label enum / tag bounds validated (label + tag in note validate, note fields literal)', R.notes.$noteId['.validate'].includes("newData.child('label').val().matches(/^(none|indigo|emerald|amber|rose|sky)$/)") && R.notes.$noteId['.validate'].includes("newData.child('tag').val().length <= 20") && R.notes.$noteId['.validate'].includes("newData.child('tag').val().matches(/^[^<>]{0,20}$/)") && !!R.notes.$noteId.label && !!R.notes.$noteId.tag);
+  check('userNotes pinned optional boolean validated (and $other still false)', R.userNotes.$uid.$noteId['.validate'].includes("newData.child('pinned')") && R.userNotes.$uid.$noteId['.validate'].includes("newData.child('pinned').isBoolean()") && !!R.userNotes.$uid.$noteId.pinned && R.userNotes.$uid.$noteId.$other['.validate'] === false);
+  check('userNotes owner pin update cannot change active/deleted (state change guarded)', R.userNotes.$uid.$noteId['.write'].includes("auth.uid === $uid && data.exists() === true && data.child('active').val() === true && data.child('deleted').val() === false") && R.userNotes.$uid.$noteId['.write'].includes("newData.child('active').val() === true && newData.child('deleted').val() === false"));
   check('root $other validate:false', R.$other && R.$other['.validate'] === false);
   check('adminLogs append-only', R.adminLogs.$logId['.write'].includes('data.exists() === false'));
   check('accessLogs append-only', R.accessLogs.$logId['.write'].includes('data.exists() === false'));
@@ -1224,6 +1228,60 @@ setGroup('user');
 {
   check('regular user cannot write publicLinks', !tryWrite('uid-user', 'publicLinks/pub-note-1', { noteId: 'n-u1', slug: 'pub-note-1', perms: { view: true, edit: true, realtime: false }, active: true, deleted: false, expiresAt: 0, createdBy: 'uid-user', createdByEmail: EMAILS['uid-user'], createdAt: NOW, updatedAt: NOW }, guestRoot()));
   check('regular user cannot hard delete publicLinks', !tryWrite('uid-admin', 'publicLinks/pub-note-1', null, guestRoot()));
+}
+
+/* ════════════════ 20-FEATURE SCHEMA (pinned · label/tag · noticeBanner · reauth/bulk logs) ══ */
+setGroup('user');
+{
+  const R = buildRoot();
+  check('user pins own note: userNotes/{uid}/{id}.pinned true ALLOWED', tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R));
+  check('user unpins own note (pinned false) ALLOWED', tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: false }, R));
+  check('userNotes pinned non-boolean DENIED', !tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: 'yes' }, R));
+  check('user cannot toggle pinned on another user index', !tryWrite('uid-user', 'userNotes/uid-other/n-o1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R));
+  check('userNotes pin update cannot flip deleted/active', !tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: false, deleted: true, updatedAt: NOW, pinned: true }, R));
+  const Rtrans = buildRoot((r) => { r.userNotes['uid-user']['n-u1'] = { active: false, deleted: true, transferred: true, transferredTo: 'uid-other', updatedAt: T0 }; });
+  check('transferred userNotes record cannot be pinned by old owner', !tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: false, deleted: true, transferred: true, transferredTo: 'uid-other', updatedAt: NOW, pinned: true }, Rtrans));
+  check('user pins shared note via own index (first create, active:true deleted:false) ALLOWED', tryWrite('uid-user', 'userNotes/uid-user/n-o1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R));
+  check('userNotes pinned hard delete still DENIED (owner & admin)', !tryWrite('uid-user', 'userNotes/uid-user/n-u1', null, R) && !tryWrite('uid-admin', 'userNotes/uid-user/n-u1', null, R));
+  check('userNotes pinned readable by owner + admin, not by other users', tryRead('uid-user', 'userNotes/uid-user/n-u1', R) && tryRead('uid-admin', 'userNotes/uid-user/n-u1', R) && !tryRead('uid-other', 'userNotes/uid-user/n-u1', R));
+  check('userNotes owner pin update denied when createNote permission off', (() => { const Rp = buildRoot((r) => { r.permissions.user.createNote = false; }); return !tryWrite('uid-user', 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, Rp); })());
+
+  const base = R.notes['n-u1'];
+  check('owner sets valid label enum (indigo) on note ALLOWED', tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { label: 'indigo' }), R));
+  check('all label enum values (none/emerald/amber/rose/sky) ALLOWED', ['none', 'emerald', 'amber', 'rose', 'sky'].every((lb) => tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { label: lb }), R)));
+  check('invalid label (purple / number) DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { label: 'purple' }), R) && !tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { label: 3 }), R));
+  check('tag ≤20 chars ALLOWED (Korean & ascii max)', tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { tag: '학교' }), R) && tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { tag: 'a'.repeat(20) }), R));
+  check('tag 21 chars DENIED (length bound)', !tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { tag: 'a'.repeat(21) }), R));
+  check('tag with angle brackets (<b> / <script>) DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { tag: '<b>' }), R) && !tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { tag: '<script>' }), R));
+  check('label + tag together (rose + 학교) ALLOWED on owner edit', tryWrite('uid-user', 'notes/n-u1', editedNote(base, 'uid-user', { label: 'rose', tag: '학교' }), R));
+  check('non-owner cannot set label/tag on someone else note (SDK DENIED)', !tryWrite('uid-other', 'notes/n-u1', editedNote(base, 'uid-other', { label: 'rose' }), R));
+}
+
+setGroup('admin');
+{
+  const R = buildRoot();
+  check('admin sets settings/noticeBanner (≤300 chars) + noticeBannerEnabled ALLOWED', tryWrite('uid-admin', 'settings/noticeBanner', '📢 전교 공지', R) && tryWrite('uid-admin', 'settings/noticeBannerEnabled', true, R) && tryWrite('uid-admin', 'settings/noticeBanner', 'a'.repeat(300), R));
+  check('noticeBanner 301 chars / noticeBannerEnabled non-boolean DENIED', !tryWrite('uid-admin', 'settings/noticeBanner', 'a'.repeat(301), R) && !tryWrite('uid-admin', 'settings/noticeBannerEnabled', 'yes', R));
+  check('noticeBanner / noticeBannerEnabled hard delete DENIED (admin)', !tryWrite('uid-admin', 'settings/noticeBanner', null, R) && !tryWrite('uid-admin', 'settings/noticeBannerEnabled', null, R));
+  check('admin logs new events (reauth fail / export / bulk) ALLOWED', ['admin.reauth_fail', 'admin.export_json', 'admin.export_access_csv', 'admin.export_logs_csv', 'admin.bulk_lock', 'admin.bulk_unlock', 'admin.bulk_trash', 'admin.bulk_restore'].every((ev, i) => tryWrite('uid-admin', 'adminLogs/nx' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'admin' }), R)));
+  check('admin reauth_fail log with reauthenticated:false ALLOWED', tryWrite('uid-admin', 'adminLogs/rf1', mkLog({ event: 'admin.reauth_fail', ts: NOW, actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'admin', reauthenticated: false, detail: '재인증 실패' }), R));
+  check('admin bulk lock/unlock note write ALLOWED (lockedBy/lockedAt === now)', (() => { const Rb = buildRoot(); const n = Rb.notes['n-u1']; const locked = Object.assign({}, n, { revNumber: n.revNumber + 1, updatedAt: NOW, updatedBy: 'uid-admin', locked: true, lockReason: '관리자 일괄 잠금', lockedBy: 'uid-admin', lockedAt: NOW }); const okLock = tryWrite('uid-admin', 'notes/n-u1', locked, Rb); const Rb2 = buildRoot((r) => { r.notes['n-u1'] = Object.assign({}, r.notes['n-u1'], { locked: true, lockReason: '관리자 일괄 잠금', lockedBy: 'uid-admin', lockedAt: T0 }); }); const unlocked = Object.assign({}, Rb2.notes['n-u1'], { revNumber: Rb2.notes['n-u1'].revNumber + 1, updatedAt: NOW, updatedBy: 'uid-admin', locked: false }); delete unlocked.lockReason; delete unlocked.lockedBy; delete unlocked.lockedAt; const okUnlock = tryWrite('uid-admin', 'notes/n-u1', unlocked, Rb2); const Rb3 = buildRoot((r) => { r.notes['n-u1'] = Object.assign({}, r.notes['n-u1'], { deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); return okLock && okUnlock; })());
+  check('admin bulk soft-delete / restore note ALLOWED (soft only)', (() => { const Rb = buildRoot(); const n = Rb.notes['n-u1']; const del = Object.assign({}, n, { revNumber: n.revNumber + 1, updatedAt: NOW, updatedBy: 'uid-admin', deleted: true, deletedAt: NOW, deletedBy: 'uid-admin' }); const okDel = tryWrite('uid-admin', 'notes/n-u1', del, Rb); const Rb2 = buildRoot((r) => { r.notes['n-u1'] = Object.assign({}, r.notes['n-u1'], { deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); const rest = Object.assign({}, Rb2.notes['n-u1'], { revNumber: Rb2.notes['n-u1'].revNumber + 1, updatedAt: NOW, updatedBy: 'uid-admin', deleted: false }); delete rest.deletedAt; delete rest.deletedBy; return okDel && tryWrite('uid-admin', 'notes/n-u1', rest, Rb2) && !tryWrite('uid-admin', 'notes/n-u1', null, Rb2); })());
+}
+setGroup('subadmin');
+{
+  check('subadmin cannot write settings noticeBanner / noticeBannerEnabled', !tryWrite('uid-sub', 'settings/noticeBanner', 'x', buildRoot()) && !tryWrite('uid-sub', 'settings/noticeBannerEnabled', true, buildRoot()));
+}
+setGroup('unauth');
+{
+  const R = buildRoot((r) => { r.settings.noticeBanner = '📢 공지'; r.settings.noticeBannerEnabled = true; });
+  check('unauth can read noticeBanner + noticeBannerEnabled (public banner for /share/)', tryRead(null, 'settings/noticeBanner', R) && tryRead(null, 'settings/noticeBannerEnabled', R));
+  check('unauth still cannot read other settings fields or parent', !tryRead(null, 'settings/maxNotesPerUser', R) && !tryRead(null, 'settings', R) && !tryRead(null, 'settings/maintenanceMode', R) && !tryRead(null, 'settings/realtimeLimits', R));
+  check('unauth cannot write noticeBanner / noticeBannerEnabled', !tryWrite(null, 'settings/noticeBanner', 'hack', R) && !tryWrite(null, 'settings/noticeBannerEnabled', true, R));
+}
+setGroup('user');
+{
+  check('non-admin cannot write admin-only reauth_fail / export / bulk logs', ['admin.reauth_fail', 'admin.export_json', 'admin.export_access_csv', 'admin.export_logs_csv', 'admin.bulk_lock', 'admin.bulk_unlock', 'admin.bulk_trash', 'admin.bulk_restore'].every((ev, i) => !tryWrite('uid-user', 'adminLogs/u20x' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'user' }), buildRoot())));
 }
 
 /* ════════════════════════════ SUMMARY ══════════════════════════════════════ */

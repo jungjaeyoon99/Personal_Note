@@ -17,6 +17,7 @@
     editing: false, editContent: null,
     rt: null, rtTimer: null,
     pendingLimit: null,
+    trashSel: {}, focus: false, mdPreview: false, editorPreview: false,
     unsubs: [], blockTimer: null, bindersReady: false,
     authMode: 'login', pendingDisplayName: ''
   };
@@ -245,6 +246,8 @@
     S.pendingLimit = null;
     if (S.rtTimer) { clearInterval(S.rtTimer); S.rtTimer = null; }
     S.rt = null; S.editing = false; S.editContent = null; S.currentNoteId = null;
+    S.trashSel = {}; S.mdPreview = false; S.editorPreview = false;
+    setFocusMode(false);
   }
 
   function bindLive() {
@@ -500,10 +503,12 @@
 
   /* ── 렌더링 ──────────────────────────────────────────────────────────── */
   function ownedActiveCount() {
-    return Object.keys(S.ownIndex).filter((id) => S.ownIndex[id] && S.ownIndex[id].active !== false && S.notes[id] && S.notes[id].deleted !== true).length;
+    return Object.keys(S.ownIndex).filter((id) => S.ownIndex[id] && S.ownIndex[id].active !== false && S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted !== true).length;
   }
   function renderTopStats() {
-    const allOwned = Object.keys(S.ownIndex).filter((id) => S.ownIndex[id] && S.ownIndex[id].active !== false && S.notes[id]);
+    // userNotes/{uid} 에는 고정(pinned)한 '공유받은 노트'의 개인 인덱스도 들어올 수 있으므로
+    // '내 노트' / '휴지통' 은 반드시 소유자(ownerUid === 나)인 노트만 센다.
+    const allOwned = Object.keys(S.ownIndex).filter((id) => S.ownIndex[id] && S.ownIndex[id].active !== false && S.notes[id] && S.notes[id].ownerUid === S.uid);
     const mine = allOwned.filter((id) => S.notes[id].deleted !== true);
     const trash = allOwned.filter((id) => S.notes[id].deleted === true);
     const shared = Object.keys(S.inbox).filter((id) => { const r = S.inbox[id] || {}; return r.deleted === false && r.status === 'accepted' && S.notes[id] && S.notes[id].ownerUid !== S.uid && S.notes[id].deleted !== true; });
@@ -552,11 +557,37 @@
     updateModerationOverlay();
     $('#maintenanceBanner').hidden = !isMaint();
     if (isMaint()) $('#maintenanceText').textContent = S.settings.maintenanceMessage || '현재 긴급 점검(읽기 전용) 모드입니다. 관리자만 편집할 수 있어요.';
+    renderNoticeBanner();
     const note = curNote();
     if (note) { if (S.editing || S.rt) renderEditor(); else renderViewer(); }
     else { $('#noteEmpty').hidden = false; $('#noteViewer').hidden = true; $('#noteEditor').hidden = true; }
   }
 
+  function renderNoticeBanner() {
+    const el = $('#noticeBanner'); if (!el) return;
+    const txt = String(S.settings && S.settings.noticeBanner || '').trim();
+    const on = !!(S.settings && S.settings.noticeBannerEnabled === true && txt);
+    el.hidden = !on;
+    if (on) $('#noticeBannerText').textContent = txt;
+  }
+
+  function isPinned(id) { return !!(S.ownIndex[id] && S.ownIndex[id].pinned === true); }
+  function noteMatchesQuery(id, n, q) {
+    if (!q) return true;
+    const parts = [n.title || '', n.tag || '', n.label && n.label !== 'none' ? N.labelName(n.label) : '', n.ownerEmail || ''];
+    Object.keys(n.sections || {}).forEach((k) => { const s = n.sections[k]; if (s && s.deleted !== true) parts.push(s.heading || '', s.body || ''); });
+    Object.keys(n.links || {}).forEach((k) => { const l = n.links[k]; if (l && l.deleted !== true) parts.push(l.label || '', l.url || ''); });
+    return parts.join(' ').toLowerCase().indexOf(q) >= 0;
+  }
+  function sortNoteIds(ids, mode) {
+    const arr = ids.slice();
+    const nt = (id) => S.notes[id] || {};
+    if (mode === 'updated') arr.sort((a, b) => (nt(b).updatedAt || 0) - (nt(a).updatedAt || 0));
+    else if (mode === 'created') arr.sort((a, b) => (nt(a).createdAt || 0) - (nt(b).createdAt || 0));
+    else if (mode === 'title') arr.sort((a, b) => String(nt(a).title || '').localeCompare(String(nt(b).title || ''), 'ko'));
+    else arr.sort((a, b) => ((isPinned(b) ? 1 : 0) - (isPinned(a) ? 1 : 0)) || ((nt(b).updatedAt || 0) - (nt(a).updatedAt || 0)));
+    return arr;
+  }
   function renderNoteList() {
     const info = renderTopStats();
     let ids = [];
@@ -564,12 +595,20 @@
     else if (S.tab === 'trash') ids = info.trash;
     else if (S.tab === 'shared') ids = info.shared;
     else ids = [];
-    ids = ids.slice().sort((a, b) => ((S.notes[b] && S.notes[b].updatedAt) || 0) - ((S.notes[a] && S.notes[a].updatedAt) || 0));
+    const q = String(($('#noteSearch') && $('#noteSearch').value) || '').trim().toLowerCase();
+    const sortMode = ($('#noteSort') && $('#noteSort').value) || 'pinned';
+    if (S.tab === 'trash') {
+      const valid = {}; ids.forEach((id) => { if (S.trashSel[id]) valid[id] = true; }); S.trashSel = valid;
+    }
+    const totalIds = ids.slice();
+    ids = sortNoteIds(ids.filter((id) => S.notes[id] && noteMatchesQuery(id, S.notes[id], q)), sortMode);
+    renderTrashBulkBar(totalIds.length);
     const list = $('#noteList');
     const empty = $('#noteListEmpty');
     if (!ids.length) { list.innerHTML = ''; empty.hidden = false; const p = empty.querySelector('p'); const h = empty.querySelector('h3');
       if (S.tab === 'trash') { h.textContent = '휴지통이 비어 있어요'; p.textContent = '삭제한 노트는 여기에서 복구할 수 있어요.'; }
       else if (S.tab === 'shared') { h.textContent = '공유받은 노트가 없어요'; p.textContent = '관리자 승인과 상대 수락을 마친 노트가 여기에 표시돼요.'; }
+      else if (q) { h.textContent = '검색 결과가 없어요'; p.textContent = '다른 검색어를 입력해 보세요.'; }
       else { h.textContent = '아직 노트가 없어요'; p.textContent = '‘＋ 새 노트’로 첫 노트를 만들어 보세요.'; }
       return; }
     empty.hidden = true;
@@ -580,17 +619,33 @@
       const forced = S.inbox[id] && S.inbox[id].forced === true && n.ownerUid !== S.uid;
       const isShared = n.ownerUid !== S.uid;
       const d = S.drafts[id];
-      return '<button type="button" class="note-card' + (active ? ' active' : '') + '" data-note="' + esc(id) + '">' +
-        '<span class="note-card-title">' + esc(n.title || '제목 없는 노트') + '</span>' +
+      const pinned = isPinned(id);
+      const trashChk = S.tab === 'trash' ? '<input type="checkbox" class="trash-chk" data-trash-chk="' + esc(id) + '"' + (S.trashSel[id] ? ' checked' : '') + ' aria-label="복구 선택">' : '';
+      return '<div class="note-card' + (active ? ' active' : '') + '" data-note="' + esc(id) + '" role="button" tabindex="0">' +
+        '<div class="note-card-top"><span class="note-card-title">' + esc(n.title || '제목 없는 노트') + '</span>' +
+        '<span class="note-card-actions">' + trashChk +
+        '<button type="button" class="note-pin-btn' + (pinned ? ' on' : '') + '" data-pin-note="' + esc(id) + '" title="' + (pinned ? '고정 해제' : '고정') + '" aria-label="' + (pinned ? '고정 해제' : '고정') + '">' + (pinned ? '📌' : '📍') + '</button></span></div>' +
         '<span class="note-card-meta">' +
+          (pinned ? '<span class="badge badge-amber pin-badge">📌 고정</span>' : '') +
+          N.labelChipHtml(n) +
           (isShared ? '<span class="badge badge-slate">공유받음</span>' : '') +
           (forced ? '<span class="badge badge-violet">강제 공유</span>' : '') +
           (n.singleMode === true ? '<span class="badge badge-slate">통으로 쓰기</span>' : '') +
           (n.locked ? '<span class="badge badge-red">🔒 잠김</span>' : '') +
           (d && d.active ? '<span class="badge badge-amber">실시간 편집 중</span>' : '') +
           '<span>섹션 ' + secCount + ' · 링크 ' + lnCount + '</span><span>' + esc(N.fmt(n.updatedAt)) + '</span>' +
-        '</span></button>';
+        '</span></div>';
     }).join('');
+  }
+  function renderTrashBulkBar(totalTrash) {
+    const bar = $('#trashBulkBar'); if (!bar) return;
+    const on = S.tab === 'trash';
+    bar.hidden = !on;
+    if (!on) return;
+    const sel = Object.keys(S.trashSel).filter((id) => S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
+    $('#trashSelCount').textContent = sel.length + '개 선택';
+    $('#trashSelectAll').checked = totalTrash > 0 && sel.length === totalTrash;
+    $('#btnTrashBulkRestore').disabled = sel.length === 0;
   }
 
   function renderInbox() {
@@ -623,31 +678,47 @@
     $('#viewerForcedBadge').hidden = !(caps.share && caps.share.forced === true && !caps.isOwner);
     $('#viewerLockedBadge').hidden = !note.locked;
     $('#viewerPublicBadge').hidden = !(note.publicSlug && String(note.publicSlug).length > 0);
+    $('#viewerPinnedBadge').hidden = !isPinned(id);
+    $('#viewerLabelChip').innerHTML = N.labelChipHtml(note);
     const d = S.drafts[id];
     const rtActive = !!(d && d.active === true);
     $('#viewerRtBadge').hidden = !rtActive;
     $('#viewerMeta').textContent = (caps.isOwner ? '내 노트' : '공유받은 노트 · 소유자 ' + note.ownerUid) + ' · rev ' + note.revNumber + ' · 수정 ' + N.fmt(note.updatedAt);
+    $('#viewerStats').textContent = N.statsLine(N.bodyTextOf(content));
+    const interactive = caps.canEdit === true && note.deleted !== true && note.locked !== true && !isMaint();
+    const bodyHtml = (text, sid) => S.mdPreview
+      ? N.markdownLite(text, { sid: sid, interactive: interactive })
+      : N.renderPlainBody(text, { sid: sid, interactive: interactive });
     let body;
     if (content.singleMode === true) {
       const act = N.activeSectionsOf(content);
       const s0 = act[0];
       body = s0
-        ? '<div class="viewer-single-body" data-sid="' + esc(s0.id) + '"><p class="body">' + esc(s0.body || '') + '</p></div>'
+        ? '<div class="viewer-single-body" data-sid="' + esc(s0.id) + '">' + bodyHtml(s0.body || '', s0.id) + '</div>'
         : '<p class="muted-note">내용이 없어요. ‘편집’에서 본문을 적어 보세요.</p>';
     } else {
       body = content.sections.filter((s) => s.deleted !== true).map((s) =>
-        '<div class="viewer-section" data-sid="' + esc(s.id) + '"><h3>' + esc(s.heading || '제목 없음') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>'
+        '<div class="viewer-section" data-sid="' + esc(s.id) + '"><h3>' + esc(s.heading || '제목 없음') + '</h3>' + bodyHtml(s.body || '', s.id) + '</div>'
       ).join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>';
     }
     $('#viewerSections').innerHTML = body;
     const links = content.links.filter((l) => l.deleted !== true);
     $('#viewerLinksWrap').hidden = links.length === 0;
+    $('#btnCopyLinks').disabled = links.length === 0;
+    $('#btnOpenAllLinks').hidden = links.length === 0;
     $('#viewerLinks').innerHTML = links.map((l) => {
       const safe = N.validLinkUrl(l.url);
       return '<a class="viewer-link" data-lid="' + esc(l.id) + '"' + (safe ? ' href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer"' : ' aria-disabled="true"') + '>' +
         '<span class="link-label">' + esc(l.label || l.url) + '</span><span class="link-url">' + esc(safe ? l.url : '잘못된 주소') + '</span></a>';
     }).join('');
     // 버튼
+    const pinned = isPinned(id);
+    $('#btnPinNote').textContent = pinned ? '📌 고정 해제' : '📌 고정';
+    $('#btnPinNote').classList.toggle('on', pinned);
+    $('#btnMdPreview').textContent = S.mdPreview ? '일반 보기' : '마크다운 미리보기';
+    $('#btnMdPreview').classList.toggle('on', S.mdPreview);
+    $('#btnFocusMode').textContent = S.focus ? '집중 읽기 종료' : '집중 읽기';
+    $('#btnDuplicateNote').hidden = !((isAdmin() || N.myCap('createNote')) && (!isMaint() || isAdmin()));
     $('#btnEditNote').hidden = !caps.canEdit || note.deleted === true;
     $('#btnRealtimeStart').hidden = !caps.canRealtime || note.deleted === true || rtActive;
     $('#btnDeleteNote').hidden = !caps.canDelete || note.deleted === true;
@@ -720,7 +791,7 @@
     if (!sec || !id) return;
     const note = S.notes[id]; const caps = noteCaps(id);
     if (!note || !(caps.isOwner || caps.isAdmin)) { sec.hidden = true; return; }
-    if (!sec.dataset.open || sec.dataset.open !== '1') { sec.hidden = true; if (!sec.dataset.open) return; }
+    if (sec.dataset.open !== '1') { sec.hidden = true; return; }
     sec.hidden = false;
     $('#shareApprovalNote').textContent = (S.settings.autoApproveShare === true)
       ? '공유 자동 승인이 켜져 있어 요청 즉시 상대에게 전달돼요.'
@@ -756,7 +827,7 @@
   function enterEditMode() {
     const note = curNote(); if (!note) return;
     S.editContent = N.contentFromNote(note);
-    S.editing = true; S.rt = null;
+    S.editing = true; S.rt = null; S.editorPreview = false;
     renderEditor();
   }
   function renderEditor() {
@@ -768,6 +839,13 @@
     $('#rtToolbar').hidden = !rtMode;
     const single = c.singleMode === true;
     $('#editTitle').value = c.title || '';
+    const selLb = $('#editLabel');
+    if (selLb && !selLb.options.length) selLb.innerHTML = N.LABELS.map((l) => '<option value="' + esc(l.key) + '">' + esc(l.name) + '</option>').join('');
+    if (selLb) selLb.value = (c.label && N.LABEL_KEYS.indexOf(c.label) >= 0) ? c.label : 'none';
+    const tagEl = $('#editTag'); if (tagEl) tagEl.value = c.tag || '';
+    const metaRow = $('#editorMetaRow'); if (metaRow) metaRow.hidden = rtMode;
+    $('#btnEditorPreview').textContent = S.editorPreview ? '미리보기 닫기' : '미리보기';
+    $('#btnEditorPreview').classList.toggle('on', S.editorPreview);
     const toggleBtn = $('#btnToggleSingleMode');
     if (toggleBtn) toggleBtn.textContent = single ? '섹션으로 구분하기' : '통으로 쓰기 (섹션 해제)';
     const secBlock = $('#editSectionsBlock'), singleBlock = $('#editSingleBlock');
@@ -780,7 +858,23 @@
       renderEditSections(c);
     }
     renderEditLinks(c);
+    updateEditorStats();
+    refreshEditorPreview();
     updateRealtimeUi();
+  }
+  function updateEditorStats() {
+    const c = activeContent(); const el = $('#editStats'); if (!el) return;
+    el.textContent = c ? N.statsLine(N.bodyTextOf(c)) : '0자 · 0단어 · 0줄';
+  }
+  function refreshEditorPreview() {
+    const host = $('#editPreview'); if (!host) return;
+    const c = activeContent();
+    host.hidden = !(S.editorPreview && c);
+    if (host.hidden || !c) return;
+    const acts = N.activeSectionsOf(c);
+    host.innerHTML = S.editorPreview ? (c.singleMode === true
+      ? N.markdownLite(acts.length ? String(acts[0].body || '') : '', { interactive: false })
+      : acts.map((s) => '<div class="edit-preview-sec"><h3>' + esc(s.heading || '제목 없음') + '</h3>' + N.markdownLite(s.body || '', { interactive: false }) + '</div>').join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>') : '';
   }
   function toggleSingleMode() {
     const c = activeContent(); if (!c) return;
@@ -1051,14 +1145,7 @@
     }
     return { ok: true };
   }
-  async function saveEdit() {
-    const id = S.currentNoteId; const note = S.notes[id]; if (!note || !S.editContent) return;
-    const caps = noteCaps(id);
-    if (!caps.canEdit) { N.toast('편집 권한이 없어요.', 'error'); return; }
-    const v = validateContentForSave(S.editContent);
-    if (v.error) { setEditMsg(v.error); N.toast(v.error, 'error'); return; }
-    setEditMsg('');
-    const c = S.editContent;
+  function buildNoteFromContent(note, c) {
     const newNote = Object.assign({}, note, {
       title: String(c.title || '').slice(0, 200) || '제목 없는 노트',
       singleMode: c.singleMode === true,
@@ -1068,23 +1155,40 @@
     });
     const lm = N.linksMap(c.links);
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
+    N.applyLabelTag(newNote, c);
+    return newNote;
+  }
+  async function writeNoteContent(content, summary) {
+    const id = S.currentNoteId; const note = S.notes[id]; if (!note) return null;
+    const newNote = buildNoteFromContent(note, content);
     const before = N.snapshotOfNote(note);
+    await userRef('notes/' + id).set(newNote);
+    const rev = newNote.revNumber;
+    await userRef('noteHistory/' + id + '/' + revKey(rev)).set({
+      revNumber: rev, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
+      summary: summary, before: before, after: N.snapshotOfNote(newNote)
+    });
+    N.logAdmin('note.edit', { noteId: id, detail: summary + ' (rev ' + rev + ')' });
+    return newNote;
+  }
+  async function saveEdit() {
+    const id = S.currentNoteId; const note = S.notes[id]; if (!note || !S.editContent) return;
+    const caps = noteCaps(id);
+    if (!caps.canEdit) { N.toast('편집 권한이 없어요.', 'error'); return; }
+    const v = validateContentForSave(S.editContent);
+    if (v.error) { setEditMsg(v.error); N.toast(v.error, 'error'); return; }
+    setEditMsg('');
     try {
-      await userRef('notes/' + id).set(newNote);
+      const newNote = await writeNoteContent(S.editContent, '제목/섹션/링크 수정');
       const rev = newNote.revNumber;
-      await userRef('noteHistory/' + id + '/' + revKey(rev)).set({
-        revNumber: rev, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
-        summary: '제목/섹션/링크 수정', before: before, after: N.snapshotOfNote(newNote)
-      });
-      N.logAdmin('note.edit', { noteId: id, detail: '일반 저장 (rev ' + rev + ')' });
       N.toast('저장했어요. (rev ' + rev + ')', 'success');
       S.editing = false; S.editContent = null;
       renderAll();
     } catch (e) { N.toast('저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
   }
-  async function createNote() {
+  function openTemplatePicker() {
     if (isMaint() && !isAdmin()) { N.toast('긴급 점검 모드 중에는 새 노트를 만들 수 없어요.', 'error'); return; }
-    if (!N.myCap('createNote')) { N.toast('노트를 만들 권한이 없어요.', 'error'); return; }
+    if (!isAdmin() && !N.myCap('createNote')) { N.toast('노트를 만들 권한이 없어요.', 'error'); return; }
     const lim = N.effectiveMaxNotes(S.settings, S.moderation, S.role);
     const count = ownedActiveCount();
     if (lim !== -1 && count >= lim) {
@@ -1092,10 +1196,42 @@
       else openLimitRequestModal();
       return;
     }
-    const id = N.newId('n'); const secId = N.newId('s');
+    const cards = N.NOTE_TEMPLATES.map((t) =>
+      '<button type="button" class="tpl-chip" data-tpl="' + esc(t.key) + '"><b>' + esc(t.label) + '</b><span>' + esc(t.desc) + '</span></button>'
+    ).join('');
+    N.openModal(
+      '<div class="modal-head"><h3>빠른 노트 템플릿</h3><button class="btn-glass btn-xs" data-close>닫기</button></div>' +
+      '<p class="muted-note" style="margin-top:0">템플릿을 고르면 구조가 미리 채워진 새 노트가 열려요. 나중에 자유롭게 고칠 수 있어요.</p>' +
+      '<div class="tpl-grid" id="templatePicker">' + cards + '</div>'
+    );
+    const bd = $('#noteModal');
+    bd.querySelector('[data-close]').addEventListener('click', N.closeModal);
+    bd.addEventListener('click', (e) => {
+      const b = e.target.closest ? e.target.closest('[data-tpl]') : null;
+      if (!b) return;
+      const key = b.dataset.tpl;
+      N.closeModal();
+      createNote(key);
+    });
+  }
+  async function createNote(templateKey) {
+    if (isMaint() && !isAdmin()) { N.toast('긴급 점검 모드 중에는 새 노트를 만들 수 없어요.', 'error'); return; }
+    if (!isAdmin() && !N.myCap('createNote')) { N.toast('노트를 만들 권한이 없어요.', 'error'); return; }
+    const lim = N.effectiveMaxNotes(S.settings, S.moderation, S.role);
+    const count = ownedActiveCount();
+    if (lim !== -1 && count >= lim) {
+      if (S.pendingLimit) N.toast('이미 상향 요청을 보냈어요. 관리자 승인을 기다려 주세요.', 'warn');
+      else openLimitRequestModal();
+      return;
+    }
+    const tpl = N.NOTE_TEMPLATES.find((t) => t.key === templateKey) || N.NOTE_TEMPLATES[0];
+    const id = N.newId('n');
+    const sections = {};
+    (tpl.sections || []).forEach((s, i) => { const sid = N.newId('s'); sections[sid] = { id: sid, heading: String(s.heading || '').slice(0, 200), body: String(s.body || '').slice(0, 20000), order: i, deleted: false }; });
+    if (!Object.keys(sections).length) { const sid = N.newId('s'); sections[sid] = { id: sid, heading: '제목 없는 섹션', body: '', order: 0, deleted: false }; }
     const note = {
-      ownerUid: S.uid, ownerEmail: S.email, title: '새 노트', singleMode: false,
-      sections: { [secId]: { id: secId, heading: '제목 없는 섹션', body: '', order: 0, deleted: false } },
+      ownerUid: S.uid, ownerEmail: S.email, title: tpl.title || '새 노트', singleMode: tpl.singleMode === true,
+      sections: sections,
       revNumber: 1, createdAt: N.SV(), updatedAt: N.SV(), createdBy: S.uid, updatedBy: S.uid, deleted: false
     };
     try {
@@ -1103,15 +1239,173 @@
       await userRef('userNotes/' + S.uid + '/' + id).set({ active: true, deleted: false, updatedAt: N.SV() });
       await userRef('noteHistory/' + id + '/' + revKey(1)).set({
         revNumber: 1, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
-        summary: '노트 생성', before: N.emptySnapshot(), after: N.snapshotOfNote(note)
+        summary: tpl.key === 'blank' ? '노트 생성' : ('노트 생성 (' + tpl.label + ')'), before: N.emptySnapshot(), after: N.snapshotOfNote(note)
       });
-      N.logAdmin('note.create', { noteId: id, detail: '노트 생성' });
+      N.logAdmin('note.create', { noteId: id, detail: '노트 생성 · 템플릿: ' + tpl.label });
       S.tab = 'mine'; syncTabButtons();
       subscribeNote(id);
       S.currentNoteId = id; S.notes[id] = Object.assign({}, note); delete S.notes[id].updatedAt; // 리스너 값으로 곧 갱신됨
+      S.mdPreview = false; S.editorPreview = false;
       enterEditMode();
       renderNoteList();
     } catch (e) { N.toast('노트를 만들지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+  }
+  async function duplicateNote() {
+    const srcId = S.currentNoteId; const src = S.notes[srcId]; if (!src) return;
+    if (isMaint() && !isAdmin()) { N.toast('긴급 점검 모드 중에는 노트를 복제할 수 없어요.', 'error'); return; }
+    if (!isAdmin() && !N.myCap('createNote')) { N.toast('노트를 만들 권한이 없어요.', 'error'); return; }
+    const lim = N.effectiveMaxNotes(S.settings, S.moderation, S.role);
+    const count = ownedActiveCount();
+    if (lim !== -1 && count >= lim) { N.toast('노트 한도(' + count + ' / ' + lim + ')에 도달해 복제할 수 없어요. 한도를 먼저 늘려 주세요.', 'error', 6000); return; }
+    const id = N.newId('n');
+    const sections = {}; let i = 0;
+    N.activeSectionsOf({ sections: N.normalizeSections(src.sections) }).forEach((s) => { const sid = N.newId('s'); sections[sid] = { id: sid, heading: String(s.heading || '').slice(0, 200), body: String(s.body || '').slice(0, 20000), order: i++, deleted: false }; });
+    if (!Object.keys(sections).length) { const sid = N.newId('s'); sections[sid] = { id: sid, heading: '제목 없는 섹션', body: '', order: 0, deleted: false }; }
+    const links = {}; let j = 0;
+    N.normalizeLinks(src.links).filter((l) => l.deleted !== true).forEach((l) => { const lid = N.newId('l'); links[lid] = { id: lid, label: String(l.label || '').slice(0, 120), url: String(l.url || '').slice(0, 2048), order: j++, deleted: false }; });
+    const title = (String(src.title || '제목 없는 노트') + ' (복사본)').slice(0, 200);
+    const now = N.SV();
+    const note = {
+      ownerUid: S.uid, ownerEmail: S.email, title: title, singleMode: src.singleMode === true,
+      sections: sections, revNumber: 1, createdAt: now, updatedAt: now, createdBy: S.uid, updatedBy: S.uid, deleted: false
+    };
+    if (Object.keys(links).length) note.links = links;
+    if (src.label && src.label !== 'none' && N.LABEL_KEYS.indexOf(src.label) >= 0) note.label = src.label;
+    if (src.tag) note.tag = String(src.tag).slice(0, 20);
+    try {
+      await userRef('notes/' + id).set(note);
+      await userRef('userNotes/' + S.uid + '/' + id).set({ active: true, deleted: false, updatedAt: N.SV() });
+      await userRef('noteHistory/' + id + '/' + revKey(1)).set({
+        revNumber: 1, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
+        summary: '노트 복제', before: N.emptySnapshot(), after: N.snapshotOfNote(note)
+      });
+      N.logAdmin('note.create', { noteId: id, detail: '노트 복제 (원본 ' + srcId + ')' });
+      S.tab = 'mine'; syncTabButtons();
+      subscribeNote(id);
+      S.currentNoteId = id; S.notes[id] = Object.assign({}, note); delete S.notes[id].updatedAt;
+      S.editing = false; S.editContent = null; S.mdPreview = false;
+      renderAll();
+      N.toast('노트를 복제했어요.', 'success');
+    } catch (e) { N.toast('노트를 복제하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+  }
+  async function togglePin(id) {
+    if (!S.notes[id]) return;
+    const cur = S.ownIndex[id];
+    const pinned = !(cur && cur.pinned === true);
+    const rec = cur ? Object.assign({}, cur, { pinned: pinned, updatedAt: N.SV() }) : { active: true, deleted: false, pinned: pinned, updatedAt: N.SV() };
+    try {
+      await userRef('userNotes/' + S.uid + '/' + id).set(rec);
+      N.toast(pinned ? '노트를 고정했어요.' : '노트 고정을 해제했어요.', 'success', 2000);
+    } catch (e) { N.toast('고정 상태를 저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+  }
+
+  /* ── 체크리스트 토글 (뷰어) ──────────────────────────────────────── */
+  async function onChecklistToggle(el) {
+    const id = S.currentNoteId; const note = S.notes[id]; if (!note) return;
+    const caps = noteCaps(id);
+    if (!caps.canEdit || note.deleted === true || note.locked === true || isMaint()) { renderViewer(); return; }
+    const lineIdx = parseInt(el.dataset.line, 10);
+    const sid = el.dataset.sid;
+    const content = N.contentFromNote(note);
+    const sec = content.sections.find((s) => s.id === sid && s.deleted !== true) || (content.singleMode === true ? N.activeSectionsOf(content)[0] : null);
+    if (!sec || !Number.isInteger(lineIdx)) { renderViewer(); return; }
+    sec.body = N.toggleChecklistLine(sec.body || '', lineIdx, el.checked === true);
+    try {
+      await writeNoteContent(content, '체크리스트 업데이트');
+      N.toast(el.checked ? '체크했어요.' : '체크를 해제했어요.', 'success', 1800);
+    } catch (e) { N.toast('체크리스트를 저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); renderViewer(); }
+  }
+
+  /* ── 내보내기 · 복사 · 인쇄 · 집중 모드 · 링크 도구 ──────────────── */
+  function noteToMarkdown(note) {
+    const c = N.contentFromNote(note);
+    const acts = N.activeSectionsOf(c);
+    const links = c.links.filter((l) => l.deleted !== true && N.validLinkUrl(l.url));
+    let out = '# ' + (c.title || '제목 없는 노트') + '\n';
+    if (c.singleMode === true) {
+      out += '\n' + (acts.length ? String(acts[0].body || '') : '') + '\n';
+    } else {
+      acts.forEach((s) => { out += '\n## ' + (s.heading || '제목 없음') + '\n\n' + String(s.body || '') + '\n'; });
+    }
+    if (links.length) out += '\n## 링크\n\n' + links.map((l) => '- [' + (l.label || l.url) + '](' + l.url + ')').join('\n') + '\n';
+    return out;
+  }
+  function noteToPlain(note) {
+    const c = N.contentFromNote(note);
+    const acts = N.activeSectionsOf(c);
+    const links = c.links.filter((l) => l.deleted !== true && N.validLinkUrl(l.url));
+    let out = (c.title || '제목 없는 노트') + '\n' + '─'.repeat(20) + '\n';
+    if (c.singleMode === true) out += '\n' + (acts.length ? String(acts[0].body || '') : '') + '\n';
+    else acts.forEach((s) => { out += '\n[' + (s.heading || '제목 없음') + ']\n' + String(s.body || '') + '\n'; });
+    if (links.length) out += '\n[링크]\n' + links.map((l) => (l.label || l.url) + ': ' + l.url).join('\n') + '\n';
+    return out;
+  }
+  function exportNote(kind) {
+    const note = curNote(); if (!note) return;
+    const base = N.safeFilename(note.title, 'note');
+    const ok = kind === 'md'
+      ? N.downloadText(base + '.md', noteToMarkdown(note), 'text/markdown')
+      : N.downloadText(base + '.txt', noteToPlain(note), 'text/plain');
+    if (ok) N.toast((kind === 'md' ? '.md' : '.txt') + ' 파일로 내보냈어요.', 'success'); else N.toast('내보내지 못했어요.', 'error');
+  }
+  function copyNoteText() {
+    const note = curNote(); if (!note) return;
+    N.copyText(noteToPlain(note)).then((ok) => N.toast(ok ? '노트를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
+  }
+  function copyAllLinks() {
+    const note = curNote(); if (!note) return;
+    const links = N.normalizeLinks(note.links).filter((l) => l.deleted !== true && N.validLinkUrl(l.url));
+    if (!links.length) return;
+    const text = links.map((l) => (l.label || l.url) + ': ' + l.url).join('\n');
+    N.copyText(text).then((ok) => N.toast(ok ? '링크 ' + links.length + '개를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
+  }
+  function openAllLinks() {
+    const note = curNote(); if (!note) return;
+    const links = N.normalizeLinks(note.links).filter((l) => l.deleted !== true && N.validLinkUrl(l.url));
+    if (!links.length) return;
+    if (links.length >= 5 && typeof window.confirm === 'function' && !window.confirm('링크 ' + links.length + '개를 모두 새 탭에서 열까요?')) return;
+    links.forEach((l) => { try { window.open(l.url, '_blank', 'noopener,noreferrer'); } catch (_) {} });
+    N.toast('링크 ' + links.length + '개를 새 탭에서 열었어요.', 'success');
+  }
+  function setFocusMode(on) {
+    S.focus = on === true;
+    document.body.classList.toggle('focus-mode', S.focus);
+    const b = $('#btnFocusMode'); if (b) b.textContent = S.focus ? '집중 읽기 종료' : '집중 읽기';
+  }
+  function toggleMdPreview() {
+    S.mdPreview = !S.mdPreview;
+    if (!S.editing && !S.rt) renderViewer();
+  }
+  function toggleEditorPreview() {
+    S.editorPreview = !S.editorPreview;
+    const b = $('#btnEditorPreview'); if (b) { b.textContent = S.editorPreview ? '미리보기 닫기' : '미리보기'; b.classList.toggle('on', S.editorPreview); }
+    refreshEditorPreview();
+  }
+  async function restoreTrashSelected() {
+    if (isMaint() && !isAdmin()) { N.toast('긴급 점검 모드 중에는 복구할 수 없어요.', 'error'); return; }
+    const ids = Object.keys(S.trashSel).filter((id) => S.trashSel[id] && S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
+    if (!ids.length) { N.toast('복구할 노트를 선택해 주세요.', 'warn'); return; }
+    const lim = N.effectiveMaxNotes(S.settings, S.moderation, S.role);
+    const count = ownedActiveCount();
+    if (lim !== -1 && count + ids.length > lim) { N.toast('노트 한도(' + count + ' / ' + lim + ')를 초과해 복구할 수 없어요. (선택 ' + ids.length + '개)', 'error', 6000); return; }
+    let ok = 0;
+    for (const id of ids) {
+      const note = S.notes[id]; const caps = noteCaps(id);
+      if (!caps.canDelete) { N.toast('복구 권한이 없는 노트가 있어 건너뛰었어요.', 'warn'); continue; }
+      const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: false });
+      delete newNote.deletedAt; delete newNote.deletedBy;
+      try {
+        await userRef('notes/' + id).set(newNote);
+        await userRef('noteHistory/' + id + '/' + revKey(newNote.revNumber)).set({
+          revNumber: newNote.revNumber, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
+          summary: '복구', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote)
+        });
+        N.logAdmin('note.restore', { noteId: id, detail: '휴지통 일괄 복구' });
+        delete S.trashSel[id]; ok++;
+      } catch (e) { N.toast('일부 노트를 복구하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+    }
+    if (ok) N.toast(ok + '개의 노트를 복구했어요.', 'success');
+    renderAll();
   }
   async function setNoteDeleted(deleted) {
     const id = S.currentNoteId; const note = S.notes[id]; if (!note) return;
@@ -1334,7 +1628,7 @@
         const t = b.textContent.trim();
         b.dataset.wstab = t.indexOf('내 노트') === 0 ? 'mine' : t.indexOf('공유받은') === 0 ? 'shared' : t.indexOf('받은 공유') === 0 ? 'inbox' : 'trash';
       }
-      b.addEventListener('click', () => { S.tab = b.dataset.wstab; syncTabButtons(); renderAll(); });
+      b.addEventListener('click', () => { S.tab = b.dataset.wstab; if (S.tab !== 'trash') S.trashSel = {}; syncTabButtons(); renderAll(); });
     });
     $('#authTabLogin').addEventListener('click', () => setAuthMode('login'));
     $('#authTabSignup').addEventListener('click', () => setAuthMode('signup'));
@@ -1345,7 +1639,50 @@
     });
     $('#btnModLogout').addEventListener('click', () => { try { auth.signOut(); } catch (_) {} });
     $('#btnAdminPanel').addEventListener('click', () => { location.href = 'admin/'; });
-    $('#btnNewNote').addEventListener('click', createNote);
+    $('#btnNewNote').addEventListener('click', openTemplatePicker);
+    $('#noteSearch').addEventListener('input', () => renderNoteList());
+    $('#noteSort').addEventListener('change', () => renderNoteList());
+    $('#btnTrashBulkRestore').addEventListener('click', restoreTrashSelected);
+    $('#trashSelectAll').addEventListener('change', (e) => {
+      if (S.tab !== 'trash') return;
+      const ids = Object.keys(S.notes).filter((id) => S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted === true && S.ownIndex[id] && S.ownIndex[id].active !== false);
+      if (e.target.checked) ids.forEach((id) => { S.trashSel[id] = true; }); else S.trashSel = {};
+      renderNoteList();
+    });
+    $('#btnPinNote').addEventListener('click', () => { if (S.currentNoteId) togglePin(S.currentNoteId); });
+    $('#btnMdPreview').addEventListener('click', toggleMdPreview);
+    $('#btnFocusMode').addEventListener('click', () => setFocusMode(!S.focus));
+    $('#btnDuplicateNote').addEventListener('click', duplicateNote);
+    $('#btnExportMd').addEventListener('click', () => exportNote('md'));
+    $('#btnExportTxt').addEventListener('click', () => exportNote('txt'));
+    $('#btnCopyNote').addEventListener('click', copyNoteText);
+    $('#btnPrintNote').addEventListener('click', () => { try { window.print(); } catch (_) {} });
+    $('#btnCopyLinks').addEventListener('click', copyAllLinks);
+    $('#btnOpenAllLinks').addEventListener('click', openAllLinks);
+    $('#btnEditorPreview').addEventListener('click', toggleEditorPreview);
+    document.addEventListener('change', (e) => {
+      const el = e.target; if (!el || !el.classList) return;
+      if (el.classList.contains('chk-toggle')) { onChecklistToggle(el); return; }
+      if (el.classList.contains('trash-chk')) {
+        if (el.checked) S.trashSel[el.dataset.trashChk] = true; else delete S.trashSel[el.dataset.trashChk];
+        renderTrashBulkBar(Object.keys(S.notes).filter((id) => S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted === true).length);
+        return;
+      }
+      if (el.id === 'editLabel') { const c = activeContent(); if (c) { c.label = el.value; touchLive(); } return; }
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        if (S.editing && !S.rt && !$('#noteEditor').hidden) { e.preventDefault(); saveEdit(); }
+        else if (S.rt) { e.preventDefault(); N.toast('실시간 편집은 자동 저장돼요.', 'warn', 1800); }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (document.getElementById('noteModal')) { N.closeModal(); return; }
+        if (S.focus) { setFocusMode(false); return; }
+        const sec = $('#shareSection');
+        if (sec && sec.dataset.open === '1') { sec.dataset.open = '0'; renderShareSection(); }
+      }
+    });
     $('#btnRequestLimit').addEventListener('click', openLimitRequestModal);
     $('#btnEditNote').addEventListener('click', enterEditMode);
     $('#btnRealtimeStart').addEventListener('click', startRealtime);
@@ -1383,8 +1720,10 @@
 
     // 문서 위임 이벤트
     document.addEventListener('click', (e) => {
-      const t = e.target.closest ? e.target.closest('[data-note],[data-accept],[data-decline],[data-sec-up],[data-sec-down],[data-sec-del],[data-lnk-up],[data-lnk-down],[data-lnk-del],[data-share-perm],[data-share-revoke],[data-share-reinvite]') : null;
+      if (e.target.closest && e.target.closest('input[type="checkbox"], .trash-chk, label.check')) return;
+      const t = e.target.closest ? e.target.closest('[data-pin-note],[data-note],[data-accept],[data-decline],[data-sec-up],[data-sec-down],[data-sec-del],[data-lnk-up],[data-lnk-down],[data-lnk-del],[data-share-perm],[data-share-revoke],[data-share-reinvite]') : null;
       if (!t) return;
+      if (t.dataset.pinNote) { togglePin(t.dataset.pinNote); return; }
       if (t.dataset.note) { openNote(t.dataset.note); return; }
       if (t.dataset.accept) { respondInbox(t.dataset.accept, true); return; }
       if (t.dataset.decline) { respondInbox(t.dataset.decline, false); return; }
@@ -1408,10 +1747,11 @@
     document.addEventListener('input', (e) => {
       const c = activeContent(); if (!c) return;
       const el = e.target;
-      if (el.id === 'editSingleBody') { N.setSingleBodyText(c, el.value); touchLive(); return; }
+      if (el.id === 'editSingleBody') { N.setSingleBodyText(c, el.value); updateEditorStats(); refreshEditorPreview(); touchLive(); return; }
       if (el.id === 'editTitle') { c.title = el.value; touchLive(); return; }
-      if (el.classList.contains('sec-heading')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.heading = el.value; touchLive(); } return; }
-      if (el.classList.contains('sec-body')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.body = el.value; touchLive(); } return; }
+      if (el.id === 'editTag') { c.tag = String(el.value || '').replace(/[<>]/g, '').slice(0, 20); touchLive(); return; }
+      if (el.classList.contains('sec-heading')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.heading = el.value; updateEditorStats(); refreshEditorPreview(); touchLive(); } return; }
+      if (el.classList.contains('sec-body')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.body = el.value; updateEditorStats(); refreshEditorPreview(); touchLive(); } return; }
       if (el.classList.contains('lnk-label')) { const l = c.links.find((x) => x.id === el.dataset.lid); if (l) { l.label = el.value; touchLive(); } return; }
       if (el.classList.contains('lnk-url')) {
         const l = c.links.find((x) => x.id === el.dataset.lid); if (l) { l.url = el.value; touchLive(); }
@@ -1423,7 +1763,7 @@
   function openNote(id) {
     if (!S.notes[id]) return;
     if (S.rt) { N.toast('실시간 편집 중에는 다른 노트로 이동할 수 없어요.', 'warn'); return; }
-    S.currentNoteId = id; S.editing = false; S.editContent = null;
+    S.currentNoteId = id; S.editing = false; S.editContent = null; S.mdPreview = false; S.editorPreview = false;
     $('#shareSection').dataset.open = '0';
     subscribeDraft(id); subscribePresence(id);
     const note = S.notes[id];

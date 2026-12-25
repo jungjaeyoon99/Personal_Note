@@ -49,8 +49,21 @@
     db = N.db();
     boot();
   }
+  async function loadNoticeBanner() {
+    try {
+      const [en, txt] = await Promise.all([
+        db.ref('settings/noticeBannerEnabled').once('value'),
+        db.ref('settings/noticeBanner').once('value')
+      ]);
+      const on = en.exists() && en.val() === true && txt.exists() && String(txt.val() || '').trim() !== '';
+      const el = $('#shareNoticeBanner'); if (!el) return;
+      el.hidden = !on;
+      if (on) $('#shareNoticeBannerText').textContent = String(txt.val() || '').trim();
+    } catch (_) { /* 공지 배너는 부가 기능 — 실패해도 공유 페이지는 정상 동작 */ }
+  }
   async function boot() {
     if (!/^[a-zA-Z0-9_-]{3,40}$/.test(G.slug)) { invalid('공유 링크 주소가 올바르지 않아요', '링크의 ?p= 값(slug)이 없거나 형식이 잘못되었어요.'); return; }
+    loadNoticeBanner();
     // IP 차단/타임아웃 확인 (2.5초 타임아웃 · 실패 시 열림)
     const ipb = await N.checkIpBan();
     if (ipb && ipb.blocked) { showIpBlocked(ipb); return; }

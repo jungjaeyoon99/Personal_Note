@@ -59,7 +59,24 @@
     'maintenance.toggle': '점검 모드 전환', 'admin.export_accounts_csv': '전체 계정 CSV 내보내기',
     'limit.request': '노트 한도 상향 요청', 'limit.approve': '노트 한도 상향 승인', 'limit.reject': '노트 한도 상향 거절',
     'admin.bulk_limit_update': '노트 한도 일괄 편집', 'admin.bulk_rt_limit_update': '실시간 한도 일괄 편집',
-    'publiclink.create': '외부 공개 링크 생성', 'publiclink.update': '외부 공개 링크 변경', 'publiclink.revoke': '외부 공개 링크 해제'
+    'publiclink.create': '외부 공개 링크 생성', 'publiclink.update': '외부 공개 링크 변경', 'publiclink.revoke': '외부 공개 링크 해제',
+    'admin.reauth_fail': '관리자 재인증 실패', 'admin.export_json': '전체 JSON 백업 내보내기',
+    'admin.export_access_csv': '접속 기록 CSV 내보내기', 'admin.export_logs_csv': '운영 로그 CSV 내보내기',
+    'admin.bulk_lock': '노트 일괄 잠금', 'admin.bulk_unlock': '노트 일괄 잠금 해제',
+    'admin.bulk_trash': '노트 일괄 휴지통 이동', 'admin.bulk_restore': '노트 일괄 복구'
+  };
+  N.LABELS = [
+    { key: 'none', name: '없음' }, { key: 'indigo', name: '인디고' }, { key: 'emerald', name: '에메랄드' },
+    { key: 'amber', name: '앰버' }, { key: 'rose', name: '로즈' }, { key: 'sky', name: '스카이' }
+  ];
+  N.LABEL_KEYS = N.LABELS.map((l) => l.key);
+  N.labelName = function (key) { const f = N.LABELS.find((l) => l.key === key); return f ? f.name : '없음'; };
+  N.labelChipHtml = function (note) {
+    if (!note) return '';
+    const lb = (note.label && note.label !== 'none' && N.LABEL_KEYS.indexOf(note.label) >= 0) ? note.label : '';
+    const tag = String(note.tag || '').trim();
+    if (!lb && !tag) return '';
+    return '<span class="label-chip label-' + N.esc(lb || 'none') + '">' + (lb ? '<span class="label-dot"></span>' : '') + N.esc(tag || N.labelName(lb)) + '</span>';
   };
   N.STOP_REASON = { normal_end: '정상 종료', admin_save_stop: '관리자 저장 후 중지', admin_discard_stop: '관리자 저장 없이 중지', time_limit: '제한 시간 만료' };
   N.SHARE_STATUS = {
@@ -243,6 +260,11 @@
     const t = d ? new Date(d) : new Date();
     return new Date(t.getTime() + 9 * 3600 * 1000); // UTC+9 shifted UTC fields
   };
+  N.kstDayKey = function (d) {
+    const k = N.kstNow(d);
+    const p = (n) => String(n).padStart(2, '0');
+    return k.getUTCFullYear() + '-' + p(k.getUTCMonth() + 1) + '-' + p(k.getUTCDate());
+  };
   N.periodKeys = function (d) {
     const k = N.kstNow(d);
     const y = k.getUTCFullYear(), m = k.getUTCMonth() + 1, day = k.getUTCDate();
@@ -332,12 +354,23 @@
     return out;
   };
   N.contentFromNote = function (note) {
-    return {
+    const out = {
       title: (note && note.title) || '',
       singleMode: !!(note && note.singleMode === true),
       sections: N.normalizeSections(note && note.sections).map((s) => Object.assign({}, s)),
-      links: N.normalizeLinks(note && note.links).map((l) => Object.assign({}, l))
+      links: N.normalizeLinks(note && note.links).map((l) => Object.assign({}, l)),
+      label: (note && typeof note.label === 'string') ? note.label : 'none',
+      tag: (note && typeof note.tag === 'string') ? note.tag : ''
     };
+    return out;
+  };
+  // 노트에 라벨/태그를 반영한다 (없으면 필드를 지워 규칙의 선택 필드 계약을 지킨다)
+  N.applyLabelTag = function (newNote, content) {
+    const lb = content && content.label;
+    if (lb && lb !== 'none' && N.LABEL_KEYS.indexOf(lb) >= 0) newNote.label = lb; else delete newNote.label;
+    const tg = String((content && content.tag) || '').replace(/[<>]/g, '').trim().slice(0, 20);
+    if (tg) newNote.tag = tg; else delete newNote.tag;
+    return newNote;
   };
   N.contentFromSnapshot = function (snap) {
     return { title: (snap && snap.title) || '', singleMode: !!(snap && snap.singleMode === true), sections: N.normalizeSections(snap && snap.sections).map((s) => Object.assign({}, s)), links: N.normalizeLinks(snap && snap.links).map((l) => Object.assign({}, l)) };
@@ -445,6 +478,172 @@
     return bd;
   };
   N.closeModal = function () { const m = document.getElementById('noteModal'); if (m) m.remove(); };
+
+  /* ── 노트 텍스트 통계 / 파일 내보내기 / 클립보드 / 체크리스트 / 마크다운 라이트 ── */
+  N.textStats = function (text) {
+    const s = String(text == null ? '' : text);
+    const chars = s.length;
+    const words = s.trim() ? s.trim().split(/\s+/).length : 0;
+    const lines = s === '' ? 0 : s.split('\n').length;
+    return { chars: chars, words: words, lines: lines };
+  };
+  N.statsLine = function (text) {
+    const st = N.textStats(text);
+    return st.chars + '자 · ' + st.words + '단어 · ' + st.lines + '줄';
+  };
+  N.bodyTextOf = function (content) {
+    return N.activeSectionsOf(content).map((s) => String(s.body || '')).join('\n');
+  };
+  N.safeFilename = function (name, fallback) {
+    let s = String(name == null ? '' : name).trim().replace(/[\\/:*?"<>|\r\n\t]+/g, '_').replace(/\s+/g, ' ').trim();
+    if (s.length > 60) s = s.slice(0, 60).trim();
+    return s || (fallback || 'note');
+  };
+  N.downloadText = function (filename, text, mime) {
+    try {
+      const blob = new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { try { a.remove(); URL.revokeObjectURL(url); } catch (_) {} }, 1500);
+      return true;
+    } catch (_) { return false; }
+  };
+  N.copyText = function (text) {
+    const t = String(text == null ? '' : text);
+    const fallback = function () {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = t; ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand ? document.execCommand('copy') : false;
+        ta.remove();
+        return !!ok;
+      } catch (_) { return false; }
+    };
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(t).then(() => true).catch(fallback);
+      }
+    } catch (_) {}
+    return Promise.resolve(fallback());
+  };
+  // 본문 한 줄의 체크박스 상태를 토글한다: '- [ ]' ↔ '- [x]' (그 외 줄은 그대로)
+  N.toggleChecklistLine = function (body, lineIdx, checked) {
+    const lines = String(body == null ? '' : body).split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return String(body == null ? '' : body);
+    lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*]\s+\[)([ xX])(\])/, (m, a, b, c) => a + (checked ? 'x' : ' ') + c);
+    return lines.join('\n');
+  };
+  const CHK_LINE_RE = /^\s*[-*]\s+\[([ xX])\]\s?(.*)$/;
+  function chkItemHtml(lineIdx, checked, restHtml, opts) {
+    const o = opts || {};
+    const attrs = 'class="chk-toggle" data-line="' + lineIdx + '"' + (o.sid ? ' data-sid="' + N.esc(o.sid) + '"' : '') + (checked ? ' checked' : '') + (o.interactive === false ? ' disabled' : '');
+    return '<div class="chk-item' + (checked ? ' done' : '') + '"><input type="checkbox" ' + attrs + '><span class="chk-text">' + restHtml + '</span></div>';
+  }
+  // 일반 보기: 줄바꿈 유지(pre-wrap) + 체크박스 줄만 인터랙티브 체크박스로 렌더한다.
+  N.renderPlainBody = function (text, opts) {
+    const o = opts || {};
+    const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+    let out = []; let buf = [];
+    const flush = () => { if (buf.length) { out.push('<div class="body-plain">' + N.esc(buf.join('\n')) + '</div>'); buf = []; } };
+    lines.forEach((ln, i) => {
+      const m = ln.match(CHK_LINE_RE);
+      if (m) { flush(); out.push(chkItemHtml(i, m[1].toLowerCase() === 'x', N.esc(m[2]), o)); }
+      else buf.push(ln);
+    });
+    flush();
+    return out.join('') || '<div class="body-plain"></div>';
+  };
+  // XSS-안전 마크다운 라이트: HTML 이스케이프를 '먼저' 하고 나서 정해진 규칙만 적용한다.
+  N.markdownLite = function (text, opts) {
+    const o = opts || {};
+    const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const inline = (escaped) => escaped
+      .replace(/`([^`]+)`/g, '<code class="md-code">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+    const lines = src.split('\n');
+    const out = [];
+    let list = null; // 'ul' | 'ol'
+    const closeList = () => { if (list) { out.push(list === 'ul' ? '</ul>' : '</ol>'); list = null; } };
+    let inQuote = false;
+    const closeQuote = () => { if (inQuote) { out.push('</blockquote>'); inQuote = false; } };
+    lines.forEach((raw, i) => {
+      const escLine = N.esc(raw);
+      const chk = escLine.match(CHK_LINE_RE);
+      if (chk) {
+        closeList(); closeQuote();
+        out.push(chkItemHtml(i, chk[1].toLowerCase() === 'x', inline(chk[2]), o));
+        return;
+      }
+      const hm = escLine.match(/^(#{1,3})\s+(.*)$/);
+      if (hm) { closeList(); closeQuote(); const lv = hm[1].length; out.push('<h' + lv + ' class="md-h md-h' + lv + '">' + inline(hm[2]) + '</h' + lv + '>'); return; }
+      const bq = escLine.match(/^&gt;\s?(.*)$/);
+      if (bq) { closeList(); if (!inQuote) { out.push('<blockquote class="md-quote">'); inQuote = true; } out.push('<p>' + inline(bq[1]) + '</p>'); return; }
+      closeQuote();
+      const ul = escLine.match(/^\s*[-*]\s+(.*)$/);
+      if (ul) { if (list !== 'ul') { closeList(); out.push('<ul class="md-list">'); list = 'ul'; } out.push('<li>' + inline(ul[1]) + '</li>'); return; }
+      const ol = escLine.match(/^\s*\d+\.\s+(.*)$/);
+      if (ol) { if (list !== 'ol') { closeList(); out.push('<ol class="md-list">'); list = 'ol'; } out.push('<li>' + inline(ol[1]) + '</li>'); return; }
+      closeList();
+      if (escLine.trim() === '') { out.push('<div class="md-gap"></div>'); return; }
+      out.push('<p class="md-p">' + inline(escLine) + '</p>');
+    });
+    closeList(); closeQuote();
+    return '<div class="md-body">' + out.join('') + '</div>';
+  };
+  N.NOTE_TEMPLATES = [
+    {
+      key: 'blank', label: '빈 노트', desc: '제목 없는 섹션 1개로 시작하는 기본 노트',
+      title: '새 노트', singleMode: false,
+      sections: [{ heading: '제목 없는 섹션', body: '' }]
+    },
+    {
+      key: 'single', label: '통노트', desc: '섹션 구분 없이 통으로 쓰는 자유 메모',
+      title: '통노트', singleMode: true,
+      sections: [{ heading: '', body: '통으로 자유롭게 적어 주세요.\n\n- [ ] 할 일을 적어 보세요\n> 메모' }]
+    },
+    {
+      key: 'meeting', label: '회의록', desc: '회의 정보 · 논의 내용 · 결정 사항 · 할 일',
+      title: '회의록', singleMode: false,
+      sections: [
+        { heading: '회의 정보', body: '일시: \n참석자: \n주제: ' },
+        { heading: '논의 내용', body: '- ' },
+        { heading: '결정 사항', body: '- ' },
+        { heading: '할 일', body: '- [ ] 담당자 / 마감일' }
+      ]
+    },
+    {
+      key: 'study', label: '스터디 정리', desc: '오늘의 주제 · 핵심 개념 · 예제 · 복습',
+      title: '스터디 정리', singleMode: false,
+      sections: [
+        { heading: '오늘의 주제', body: '' },
+        { heading: '핵심 개념', body: '- ' },
+        { heading: '예제 / 문제', body: '- [ ] ' },
+        { heading: '복습할 것', body: '- ' }
+      ]
+    },
+    {
+      key: 'checklist', label: '체크리스트', desc: '클릭해서 체크할 수 있는 할 일 목록',
+      title: '체크리스트', singleMode: false,
+      sections: [
+        { heading: '할 일', body: '- [ ] 첫 번째 할 일\n- [ ] 두 번째 할 일\n- [ ] 세 번째 할 일' },
+        { heading: '메모', body: '' }
+      ]
+    },
+    {
+      key: 'idea', label: '아이디어 메모', desc: '한 줄 요약 · 왜 좋을까 · 다음 행동',
+      title: '아이디어 메모', singleMode: false,
+      sections: [
+        { heading: '한 줄 요약', body: '' },
+        { heading: '왜 좋을까?', body: '- ' },
+        { heading: '다음 행동', body: '- [ ] ' }
+      ]
+    }
+  ];
 
   /* ── 이메일 → uid 조회 ──────────────────────────────────────────────── */
   N.lookupEmail = async function (email) {

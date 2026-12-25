@@ -93,6 +93,10 @@
           <div class="stat-card"><span class="stat-label">실시간 한도 (일/주/월/세션분)</span><strong class="stat-value" id="stRevLimit">-</strong><span class="stat-sub">settings/realtimeLimits</span></div>
           <div class="stat-card"><span class="stat-label">자동 승인 · 점검 모드</span><strong class="stat-value" id="stAutoApprove">OFF</strong><span class="stat-sub" id="stMaint">점검 OFF</span></div>
         </div>
+        <div class="panel inner-panel" id="ovChartPanel">
+          <h3>최근 7일 활동 <span class="muted-note" style="margin:0;font-weight:500">(Asia/Seoul · 로그인 / 노트 편집)</span></h3>
+          <div id="ovChart" class="activity-chart-wrap"></div>
+        </div>
         <div class="panel inner-panel">
           <h3>🟢 실시간 편집 중인 세션</h3>
           <div id="ovSessions" class="session-quick-list"></div>
@@ -102,9 +106,22 @@
       <!-- 📝 전체 노트 -->
       <section class="admin-panel" id="tab-notes" hidden>
         <div class="filter-bar">
-          <input type="text" id="notesSearch" placeholder="제목 · 소유자 이메일 · 소유자 UID 검색">
+          <input type="text" id="notesSearch" placeholder="제목 · 소유자 이메일 · 소유자 UID · 태그 검색">
           <select id="notesStatus"><option value="all">전체 상태</option><option value="active">활성</option><option value="deleted">휴지통</option></select>
-          <select id="notesFlag"><option value="all">전체</option><option value="shared">공유됨</option><option value="realtime">실시간 편집 중</option><option value="forcedOpen">강제 개설</option><option value="locked">잠김</option><option value="public">외부 공개</option></select>
+          <select id="notesFlag"><option value="all">전체</option><option value="shared">공유됨</option><option value="realtime">실시간 편집 중</option><option value="forcedOpen">강제 개설</option><option value="locked">잠금됨</option><option value="public">외부 공개</option></select>
+          <select id="notesMode"><option value="all">전체 형식</option><option value="single">통노트</option><option value="multi">섹션 노트</option></select>
+          <button type="button" class="btn-glass btn-sm" id="btnExportJson">⬇ 전체 JSON 백업 내보내기</button>
+        </div>
+        <div class="panel inner-panel bulk-panel notes-bulk-bar">
+          <div class="bulk-row">
+            <label class="check"><input type="checkbox" id="notesSelectAll"> 필터 결과 전체 선택</label>
+            <span class="badge badge-slate" id="notesSelCount">0개 선택</span>
+            <button type="button" class="btn-glass btn-sm" id="btnBulkLock">🔒 일괄 잠금</button>
+            <button type="button" class="btn-glass btn-sm" id="btnBulkUnlock">🔓 일괄 잠금 해제</button>
+            <button type="button" class="btn-glass-danger btn-sm" id="btnNotesBulkTrash">선택 휴지통으로</button>
+            <button type="button" class="btn-glass-success btn-sm" id="btnNotesBulkRestore">선택 복구</button>
+            <span class="muted-note" style="margin:0">중요 작업은 관리자 비밀번호 재인증 후 실행돼요. (소프트 삭제 전용)</span>
+          </div>
         </div>
         <div class="notes-admin-grid">
           <div class="panel inner-panel"><div id="notesAdminList" class="notes-admin-list"></div></div>
@@ -361,6 +378,7 @@
         <div class="filter-bar">
           <input type="text" id="accessSearch" placeholder="이메일 · UID · 경로 · IP 검색">
           <select id="accessEvent"><option value="">전체 이벤트</option></select>
+          <button type="button" class="btn-glass btn-sm" id="btnExportAccessCsv">⬇ 접속 기록 CSV 내보내기 (Excel)</button>
         </div>
         <div class="table-wrap"><table class="grid"><thead><tr><th>시각</th><th>이벤트</th><th>이메일</th><th>권한</th><th>경로</th><th>화면</th><th>IP</th><th>UA</th></tr></thead><tbody id="accessTbody"></tbody></table></div>
       </section>
@@ -370,6 +388,7 @@
         <div class="filter-bar">
           <input type="text" id="logSearch" placeholder="이벤트 · 행위자 · 대상 · 상세 검색">
           <select id="logEvent"><option value="">전체 이벤트</option></select>
+          <button type="button" class="btn-glass btn-sm" id="btnExportLogsCsv">⬇ 운영 로그 CSV 내보내기 (Excel)</button>
         </div>
         <div class="table-wrap"><table class="grid"><thead><tr><th>시각</th><th>이벤트</th><th>행위자</th><th>대상</th><th>노트</th><th>상세</th><th>비고</th></tr></thead><tbody id="logsTbody"></tbody></table></div>
       </section>
@@ -401,7 +420,13 @@
               <div><button class="btn-glass btn-sm" id="btnSaveAutoApproveChange">권한 변경 자동 승인 저장</button></div>
               <label class="switch"><input type="checkbox" id="setMaintToggle"><span class="switch-track"></span> 긴급 점검 (전체 읽기 전용) 모드</label>
               <input type="text" id="setMaintMsg" maxlength="200" placeholder="점검 안내 문구 (선택)">
-              <div><button class="btn-glass-danger btn-sm" id="btnSaveMaintenance">점검 모드 저장</button></div>
+              <div><button class="btn-glass-danger btn-sm" id="btnSaveMaintenance">점검 모드 저장 (재인증 필요)</button></div>
+            </div>
+            <h3 style="margin-top:22px">전역 공지 배너</h3>
+            <div class="stack-form">
+              <label class="switch"><input type="checkbox" id="setNoticeBannerOn"><span class="switch-track"></span> 워크스페이스 · 공유 페이지 상단에 공지 배너 표시</label>
+              <input type="text" id="setNoticeBanner" maxlength="300" placeholder="공지 내용 (최대 300자)">
+              <div><button class="btn-glass btn-sm" id="btnSaveNoticeBanner">공지 배너 저장 (재인증 필요)</button></div>
             </div>
             <h3 style="margin-top:22px">Firebase Console 체크리스트</h3>
             <ul class="checklist">

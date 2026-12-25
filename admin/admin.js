@@ -26,6 +26,8 @@
     accSort: { key: 'createdAt', dir: -1 },
     accSel: {},            // uid -> true
     accRows: [],
+    notesSel: {},          // noteId -> true (전체 노트 일괄 작업)
+    notesFilteredIds: [],
     filters: {},
     pendingTimer: null
   };
@@ -300,6 +302,65 @@
     $('#ovSessions').innerHTML = activeDrafts.length
       ? activeDrafts.map((id) => sessionCard(drafts[id], id, true)).join('')
       : '<p class="muted-note">지금 실시간 편집 중인 세션이 없어요.</p>';
+    const chartHost = $('#ovChart');
+    if (chartHost) chartHost.innerHTML = activityChartSvg(activitySeries());
+  }
+
+  /* ── 개요: 최근 7일 활동 차트 (Inline SVG · Asia/Seoul 날짜 · 외부 라이브러리 0) ── */
+  function last7KstDays() {
+    const out = [];
+    const nowMs = Date.now();
+    for (let i = 6; i >= 0; i--) {
+      const key = N.kstDayKey(nowMs - i * 86400000);
+      const p = key.split('-');
+      out.push({ key: key, label: parseInt(p[1], 10) + '/' + parseInt(p[2], 10), logins: 0, edits: 0 });
+    }
+    return out;
+  }
+  function activitySeries() {
+    const days = last7KstDays();
+    const byKey = {}; days.forEach((d) => { byKey[d.key] = d; });
+    Object.values(A.d.accessLogs || {}).forEach((l) => {
+      if (!l || l.event !== 'auth.login' || !l.ts) return;
+      const k = N.kstDayKey(l.ts); if (byKey[k]) byKey[k].logins++;
+    });
+    const EDIT_EVENTS = { 'note.edit': 1, 'note.create': 1, 'note.realtime_end': 1 };
+    Object.values(A.d.adminLogs || {}).forEach((l) => {
+      if (!l || !EDIT_EVENTS[l.event] || !l.ts) return;
+      const k = N.kstDayKey(l.ts); if (byKey[k]) byKey[k].edits++;
+    });
+    return days;
+  }
+  function activityChartSvg(days) {
+    const W = 680, H = 190, padL = 30, padR = 12, padT = 14, padB = 30;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    let max = 0; days.forEach((d) => { max = Math.max(max, d.logins, d.edits); });
+    const niceMax = max <= 5 ? 5 : Math.ceil(max / 5) * 5;
+    const groupW = plotW / days.length;
+    const barW = Math.min(16, Math.max(6, groupW / 3.2));
+    const y = (v) => padT + plotH - Math.round((v / niceMax) * plotH);
+    let grid = '';
+    [0, 0.5, 1].forEach((f) => {
+      const gv = Math.round(niceMax * f); const gy = y(gv);
+      grid += '<line x1="' + padL + '" y1="' + gy + '" x2="' + (W - padR) + '" y2="' + gy + '" stroke="#e7ebf4" stroke-width="1"/>' +
+        '<text x="' + (padL - 6) + '" y="' + (gy + 3) + '" text-anchor="end" class="chart-axis">' + gv + '</text>';
+    });
+    let bars = '';
+    days.forEach((d, i) => {
+      const gx = padL + groupW * i; const cx = gx + groupW / 2;
+      const lh = Math.max(0, Math.round((d.logins / niceMax) * plotH));
+      const eh = Math.max(0, Math.round((d.edits / niceMax) * plotH));
+      const x1 = cx - barW - 1, x2 = cx + 1;
+      bars += '<g class="chart-day" data-day="' + d.key + '" data-logins="' + d.logins + '" data-edits="' + d.edits + '">' +
+        '<rect class="bar-login" x="' + x1 + '" y="' + (padT + plotH - lh) + '" width="' + barW + '" height="' + lh + '" rx="4"><title>' + d.key + ' 로그인 ' + d.logins + '건</title></rect>' +
+        '<rect class="bar-edit" x="' + x2 + '" y="' + (padT + plotH - eh) + '" width="' + barW + '" height="' + eh + '" rx="4"><title>' + d.key + ' 노트 편집 ' + d.edits + '건</title></rect>' +
+        '<text x="' + cx + '" y="' + (H - 10) + '" text-anchor="middle" class="chart-axis">' + d.label + '</text>' +
+        '</g>';
+    });
+    const totalL = days.reduce((s, d) => s + d.logins, 0), totalE = days.reduce((s, d) => s + d.edits, 0);
+    return '<div class="chart-summary"><span class="chart-legend"><i class="sw-login"></i>로그인 <b>' + totalL + '</b>건</span>' +
+      '<span class="chart-legend"><i class="sw-edit"></i>노트 편집 <b>' + totalE + '</b>건</span></div>' +
+      '<svg id="ovActivityChart" class="activity-chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="최근 7일 로그인 및 노트 편집 활동 차트">' + grid + bars + '</svg>';
   }
 
   /* ════════════════════════════ 전체 노트 ═══════════════════════════════ */
@@ -321,6 +382,7 @@
     const q = ($('#notesSearch').value || '').trim().toLowerCase();
     const statusF = $('#notesStatus').value;
     const flagF = $('#notesFlag').value;
+    const modeF = $('#notesMode') ? $('#notesMode').value : 'all';
     const notesD = notes(); const drafts = A.d.realtimeDrafts || {};
     const ids = Object.keys(notesD).filter((id) => {
       const n = notesD[id];
@@ -331,21 +393,37 @@
       if (flagF === 'forcedOpen' && n.forcedOpen !== true) return false;
       if (flagF === 'locked' && n.locked !== true) return false;
       if (flagF === 'public' && !n.publicSlug) return false;
+      if (modeF === 'single' && n.singleMode !== true) return false;
+      if (modeF === 'multi' && n.singleMode === true) return false;
       if (q) {
-        const hay = ((n.title || '') + ' ' + (n.ownerEmail || '') + ' ' + (n.ownerUid || '') + ' ' + id).toLowerCase();
+        const hay = ((n.title || '') + ' ' + (n.ownerEmail || '') + ' ' + (n.ownerUid || '') + ' ' + (n.tag || '') + ' ' + (n.label || '') + ' ' + id).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
     }).sort((a, b) => ((notesD[b].updatedAt || 0) - (notesD[a].updatedAt || 0)));
+    A.notesFilteredIds = ids;
+    // 존재하지 않는 선택 정리
+    Object.keys(A.notesSel).forEach((id) => { if (!notesD[id]) delete A.notesSel[id]; });
     $('#notesAdminList').innerHTML = ids.length ? ids.map((id) => {
       const n = notesD[id];
       const active = A.selNoteId === id;
-      return '<button type="button" class="an-note' + (active ? ' active' : '') + '" data-sel-note="' + esc(id) + '">' +
+      const chk = !!A.notesSel[id];
+      return '<div class="an-note' + (active ? ' active' : '') + '" data-sel-note="' + esc(id) + '">' +
+        '<div class="an-top"><input type="checkbox" class="note-admin-chk" data-note-chk="' + esc(id) + '"' + (chk ? ' checked' : '') + ' aria-label="노트 선택">' +
         '<span class="an-title">' + esc(n.title || '제목 없는 노트') + '</span>' +
+        '<button type="button" class="copy-pill" data-copy="' + esc(id) + '" title="노트 ID 복사">ID</button></div>' +
         '<span class="an-sub">' + esc(n.ownerEmail || n.ownerUid) + ' · rev ' + esc(n.revNumber) + ' · ' + esc(N.fmt(n.updatedAt)) + '</span>' +
-        '<span class="an-badges">' + noteFlags(id, n) + '</span></button>';
+        '<span class="an-badges">' + N.labelChipHtml(n) + noteFlags(id, n) + '</span></div>';
     }).join('') : '<p class="muted-note">조건에 맞는 노트가 없어요.</p>';
+    renderNotesBulkBar();
     if (!A.editNote) renderNoteDetail();
+  }
+  function renderNotesBulkBar() {
+    const countEl = $('#notesSelCount'); if (!countEl) return;
+    const sel = Object.keys(A.notesSel).filter((id) => notes()[id]);
+    countEl.textContent = sel.length + '개 선택';
+    const ids = A.notesFilteredIds || [];
+    $('#notesSelectAll').checked = ids.length > 0 && ids.every((id) => A.notesSel[id]);
   }
   function renderNoteDetail() {
     const id = A.selNoteId; const note = id ? notes()[id] : null;
@@ -353,7 +431,7 @@
     if (!note) return;
     const drafts = A.d.realtimeDrafts || {};
     const d = drafts[id];
-    $('#dBadges').innerHTML = (note.ownerUid && note.ownerUid !== A.uid ? '<span class="badge badge-slate">소유자 ' + esc(note.ownerEmail || note.ownerUid) + '</span>' : '') + noteFlags(id, note);
+    $('#dBadges').innerHTML = (note.ownerUid && note.ownerUid !== A.uid ? '<span class="badge badge-slate">소유자 ' + esc(note.ownerEmail || note.ownerUid) + '</span>' : '') + N.labelChipHtml(note) + noteFlags(id, note) + ' <button type="button" class="copy-pill" data-copy="' + esc(id) + '" title="노트 ID 복사">노트 ID 복사</button>';
     $('#dTitle').textContent = note.title || '제목 없는 노트';
     $('#dMeta').textContent = 'noteId ' + id + ' · rev ' + note.revNumber + ' · 생성 ' + N.fmt(note.createdAt) + ' · 수정 ' + N.fmt(note.updatedAt) + (note.locked ? ' · 잠금 사유: ' + (note.lockReason || '') : '') + (note.previousOwnerUid ? ' · 이전 소유자 ' + note.previousOwnerUid : '');
     $('#btnAdminDeleteToggle').textContent = note.deleted === true ? '복구' : '휴지통으로';
@@ -555,6 +633,115 @@
     } catch (e) { N.toast('처리하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
   }
 
+  /* ══════════════════════ 전체 노트 일괄 작업 (재인증 필수) ═══════════════════ */
+  function selectedNoteIds() { return Object.keys(A.notesSel).filter((id) => notes()[id]); }
+  function openBulkLockFlow(lock) {
+    const ids = selectedNoteIds();
+    if (!ids.length) { N.toast('노트를 먼저 선택해 주세요.', 'warn'); return; }
+    openReauthModal({
+      action: lock ? '일괄 노트 잠금' : '일괄 노트 잠금 해제',
+      desc: '선택한 노트 ' + ids.length + '개를 ' + (lock ? '잠급니다 (관리자만 편집).' : '잠금 해제합니다.'),
+      confirmLabel: '재인증 후 ' + (lock ? '일괄 잠금' : '일괄 잠금 해제'),
+      onVerified: () => doBulkLock(ids, lock)
+    });
+  }
+  async function doBulkLock(ids, lock) {
+    let done = 0;
+    for (const id of ids) {
+      const note = notes()[id]; if (!note) continue;
+      if ((note.locked === true) === lock) continue;
+      try {
+        const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
+        if (lock) { newNote.locked = true; newNote.lockReason = '관리자 일괄 잠금'; newNote.lockedBy = A.uid; newNote.lockedAt = sv(); }
+        else { delete newNote.locked; delete newNote.lockReason; delete newNote.lockedBy; delete newNote.lockedAt; }
+        await db.ref('notes/' + id).set(newNote);
+        const rev = newNote.revNumber;
+        await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: lock ? '관리자 일괄 잠금' : '관리자 일괄 잠금 해제', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
+        done++;
+      } catch (e) { N.toast('일부 노트를 처리하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+    }
+    if (done > 0) await N.logAdmin(lock ? 'admin.bulk_lock' : 'admin.bulk_unlock', { detail: '노트 ' + done + '개 일괄 ' + (lock ? '잠금' : '잠금 해제') + ' · ' + ids.join(',').slice(0, 300) });
+    N.toast(done + '개 노트를 ' + (lock ? '잠갔어요.' : '잠금 해제했어요.'), 'success');
+    A.notesSel = {};
+    renderNotesTab();
+    renderNoteDetail();
+  }
+  function openBulkTrashFlow(del) {
+    const ids = selectedNoteIds();
+    if (!ids.length) { N.toast('노트를 먼저 선택해 주세요.', 'warn'); return; }
+    openReauthModal({
+      action: del ? '노트 일괄 휴지통 이동' : '휴지통 노트 일괄 복구',
+      desc: '선택한 노트 ' + ids.length + '개를 ' + (del ? '휴지통으로 이동합니다. (소프트 삭제 — 하드 삭제 없음)' : '복구합니다.'),
+      confirmLabel: del ? '재인증 후 일괄 휴지통 이동' : '재인증 후 일괄 복구',
+      onVerified: () => doBulkTrash(ids, del)
+    });
+  }
+  async function doBulkTrash(ids, del) {
+    let done = 0;
+    for (const id of ids) {
+      const note = notes()[id]; if (!note) continue;
+      if ((note.deleted === true) === del) continue;
+      try {
+        const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid, deleted: del });
+        if (del) { newNote.deletedAt = sv(); newNote.deletedBy = A.uid; } else { delete newNote.deletedAt; delete newNote.deletedBy; }
+        await db.ref('notes/' + id).set(newNote);
+        const rev = newNote.revNumber;
+        await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: del ? '소프트 삭제' : '복구', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
+        done++;
+      } catch (e) { N.toast('일부 노트를 처리하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+    }
+    if (done > 0) await N.logAdmin(del ? 'admin.bulk_trash' : 'admin.bulk_restore', { detail: '노트 ' + done + '개 일괄 ' + (del ? '휴지통 이동' : '복구') + ' · ' + ids.join(',').slice(0, 300) });
+    N.toast(done + '개 노트를 ' + (del ? '휴지통으로 보냈어요.' : '복구했어요.'), 'success');
+    A.notesSel = {};
+    renderNotesTab();
+    renderNoteDetail();
+  }
+
+  /* ══════════════════════ 전체 JSON 백업 내보내기 (재인증 필수) ═════════════════ */
+  function sanitizeBackup(v) {
+    if (Array.isArray(v)) return v.map(sanitizeBackup);
+    if (v && typeof v === 'object') {
+      const out = {};
+      Object.keys(v).forEach((k) => {
+        if (/password|passwd|secret|token|api[_-]?key|credential|private/i.test(k)) return;
+        out[k] = sanitizeBackup(v[k]);
+      });
+      return out;
+    }
+    return v;
+  }
+  function buildBackupPayload() {
+    return sanitizeBackup({
+      meta: { app: 'Personal Note', format: 'sanitized-read-only-snapshot', exportedAt: new Date().toISOString(), exportedBy: A.email, exportedByUid: A.uid },
+      settings: A.d.settings || {},
+      users: A.d.users || {},
+      userDirectory: A.d.userDirectory || {},
+      roles: A.d.roles || {},
+      notes: notes(),
+      noteHistory: A.d.noteHistory || {},
+      noteShares: A.d.noteShares || {},
+      userShareInbox: A.d.userShareInbox || {},
+      userNotes: A.d.userNotes || {},
+      publicLinks: A.d.publicLinks || {},
+      limitRequests: A.d.limitRequests || {}
+    });
+  }
+  function exportBackupJson() {
+    openReauthModal({
+      action: '전체 JSON 백업 내보내기',
+      desc: '노트·설정·공유·회원 데이터를 읽기 전용 JSON 스냅샷으로 내려받아요. (비밀번호·비밀값은 제외)',
+      confirmLabel: '재인증 후 JSON 내보내기',
+      onVerified: async () => {
+        const payload = buildBackupPayload();
+        const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+        const fname = 'personal-note-backup-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.json';
+        N.downloadText(fname, JSON.stringify(payload, null, 2), 'application/json');
+        try { await N.logAdmin('admin.export_json', { detail: '전체 JSON 백업 내보내기 · 노트 ' + Object.keys(notes()).length + '개 · 읽기 전용(비밀값 제외)' }); } catch (_) {}
+        N.toast('전체 JSON 백업을 내보냈어요.', 'success');
+      }
+    });
+  }
+
   /* ── 소유권 이전 ── */
   function openTransferModal() {
     const id = A.selNoteId; const note = notes()[id]; if (!note) return;
@@ -574,10 +761,18 @@
       const t = await resolveTarget($('#toTarget').value);
       if (!t || !t.uid) { msg.hidden = false; msg.textContent = '대상 사용자를 찾을 수 없어요.'; return; }
       if (t.uid === note.ownerUid) { msg.hidden = false; msg.textContent = '이미 같은 소유자예요.'; return; }
-      try {
-        await doTransferOwnership(id, t.uid, t.email, $('#toKeepOld').checked);
-        N.closeModal();
-      } catch (err) { msg.hidden = false; msg.textContent = '소유권을 이전하지 못했어요. (' + (err && err.code || 'ERR') + ')'; }
+      const keepOld = $('#toKeepOld').checked;
+      N.closeModal();
+      openReauthModal({
+        action: '소유권 이전',
+        desc: '노트 「' + (note.title || id) + '」의 소유권을 ' + (t.email || t.uid) + ' 에게 이전합니다.' + (keepOld ? ' (이전 소유자는 공유 편집자로 유지)' : ' (이전 소유자 접근 제거)'),
+        confirmLabel: '재인증 후 소유권 이전',
+        onVerified: async () => {
+          try {
+            await doTransferOwnership(id, t.uid, t.email, keepOld);
+          } catch (err) { N.toast('소유권을 이전하지 못했어요. (' + (err && err.code || 'ERR') + ')', 'error'); }
+        }
+      });
     });
   }
   async function doTransferOwnership(id, newUid, newEmail, keepOld) {
@@ -1128,9 +1323,9 @@
       if (r.changeStatus === 'pending_admin' && r.pendingPerms) chg = '<span class="change-req">요청: ' + esc(permShort(r.perms)) + ' → ' + esc(permShort(r.pendingPerms)) + '</span>';
       else if (r.changeStatus === 'approved') chg = '<span class="badge badge-green">변경 승인됨</span>';
       else if (r.changeStatus === 'rejected') chg = '<span class="badge badge-red">변경 거절됨</span>';
-      return '<tr data-share-row="' + idp + '"><td><b>' + esc(note.title || noteTitle(nid)) + '</b><div class="mono" style="font-size:10px;color:#8a93a3">' + esc(nid) + '</div></td>' +
+      return '<tr data-share-row="' + idp + '"><td><b>' + esc(note.title || noteTitle(nid)) + '</b> <button type="button" class="copy-pill" data-copy="' + esc(nid) + '" title="노트 ID 복사">ID</button><div class="mono" style="font-size:10px;color:#8a93a3">' + esc(nid) + '</div></td>' +
         '<td>' + esc(note.ownerEmail || note.ownerUid || '-') + '</td>' +
-        '<td>' + esc(emailOfUid(tuid) || tuid) + '<div class="mono" style="font-size:10px;color:#8a93a3">' + esc(tuid) + '</div></td>' +
+        '<td>' + esc(emailOfUid(tuid) || tuid) + ' <button type="button" class="copy-pill" data-copy="' + esc(tuid) + '" title="UID 복사">복사</button><div class="mono" style="font-size:10px;color:#8a93a3">' + esc(tuid) + '</div></td>' +
         '<td>' + N.shareBadge(r) + '</td><td>' + N.permBadges(r.perms) + '</td><td>' + chg + '</td>' +
         '<td>' + esc(N.fmt(r.updatedAt)) + '</td>' +
         '<td><div class="share-actions">' + (active ? '<button class="btn-glass btn-xs" data-share-edit-perms="' + idp + '">권한 편집</button><button class="btn-glass-danger btn-xs" data-force-revoke="' + idp + '">강제 해제</button>' : '—') + '</div></td></tr>';
@@ -1201,8 +1396,8 @@
       const active = l.deleted !== true && l.active === true;
       const expired = l.expiresAt > 0 && l.expiresAt <= Date.now();
       const url = location.origin + '/share/?p=' + encodeURIComponent(slug);
-      return '<tr data-pl-row="' + esc(slug) + '"><td class="mono"><b>' + esc(slug) + '</b></td><td>' + esc(noteTitle(l.noteId)) + '</td>' +
-        '<td><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a></td>' +
+      return '<tr data-pl-row="' + esc(slug) + '"><td class="mono"><b>' + esc(slug) + '</b></td><td>' + esc(noteTitle(l.noteId)) + ' <button type="button" class="copy-pill" data-copy="' + esc(l.noteId) + '" title="노트 ID 복사">ID</button></td>' +
+        '<td><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a> <button type="button" class="copy-pill" data-copy="' + esc(url) + '" title="공개 링크 복사">링크 복사</button></td>' +
         '<td>' + N.permBadges(Object.assign({}, l.perms, { realtime: l.perms && l.perms.realtime, delete: false })) + '</td>' +
         '<td>' + (active ? (expired ? '<span class="badge badge-red">만료됨</span>' : '<span class="badge badge-green">공개 중</span>') : '<span class="badge badge-slate">해제됨</span>') + '</td>' +
         '<td>' + (l.expiresAt > 0 ? esc(N.fmt(l.expiresAt, true)) : '없음') + '</td>' +
@@ -1322,7 +1517,7 @@
         '<td><span class="badge role-' + esc(role) + '">' + esc(N.ROLE_LABEL[role] || role) + '</span></td>' +
         '<td>' + stBadge + ' ' + modStatusBadge(uid) + (u.selfApproved === true ? ' <span class="badge badge-violet">본인 승인</span>' : '') + (u.autoApproved === true ? ' <span class="badge badge-indigo">자동 승인</span>' : '') + '</td>' +
         '<td>' + cnt + ' / ' + (lim === -1 ? '∞' : lim) + '</td>' +
-        '<td class="mono" style="font-size:11px">' + esc(uid) + '</td>' +
+        '<td class="mono" style="font-size:11px">' + esc(uid) + ' <button type="button" class="copy-pill" data-copy="' + esc(uid) + '" title="UID 복사">복사</button></td>' +
         '<td><div class="share-actions">' + (isAdminAcc ? '<span class="badge badge-slate">관리자 보호</span>' : (
           '<button class="btn-glass btn-xs" data-user-status="approved" data-uid="' + esc(uid) + '">승인</button>' +
           '<button class="btn-glass btn-xs" data-user-status="pending" data-uid="' + esc(uid) + '">대기</button>' +
@@ -1480,7 +1675,7 @@
       const modBadge = r.mod === '정상' ? '<span class="badge badge-green">정상</span>' : r.mod === '차단' ? '<span class="badge badge-red">차단</span>' : '<span class="badge badge-amber">타임아웃</span>';
       return '<tr data-acc-uid="' + esc(r.uid) + '" class="' + (sel ? 'selected' : '') + '">' +
         '<td class="acc-check-col"><input type="checkbox" class="acc-chk" data-acc-chk="' + esc(r.uid) + '"' + (sel ? ' checked' : '') + (r.role === 'admin' ? ' disabled' : '') + '></td>' +
-        '<td class="uid-cell" data-uid-copy="' + esc(r.uid) + '" title="클릭하여 복사">' + esc(r.uid) + '</td>' +
+        '<td class="uid-cell" data-uid-copy="' + esc(r.uid) + '" title="클릭하여 복사">' + esc(r.uid) + ' <button type="button" class="copy-pill" data-copy="' + esc(r.uid) + '" title="UID 복사">복사</button></td>' +
         '<td>' + esc(r.displayName) + '</td><td>' + esc(r.email) + '</td>' +
         '<td><span class="badge role-' + esc(r.role) + '">' + esc(N.ROLE_LABEL[r.role] || r.role) + '</span></td>' +
         '<td>' + stBadge + (r.selfApproved ? ' <span class="badge badge-violet">본인 승인</span>' : '') + (r.autoApproved ? ' <span class="badge badge-indigo">자동 승인</span>' : '') + '</td>' +
@@ -1646,37 +1841,54 @@
       else { cb.disabled = false; cb.classList.remove('perm-locked'); }
     });
   }
-  function openReauthModal() {
+  let reauthCtx = null;
+  /* 관리자 비밀번호 재인증 모달 (공용)
+     opts: { action, desc, confirmLabel, onVerified, failEvent }
+     · 실패 시 opts.failEvent(기본 'admin.reauth_fail') 로그를 남긴다
+     · 비밀번호는 확인 직후 비우고 어디에도 저장/로그하지 않는다 */
+  function openReauthModal(opts) {
+    const o = opts || {};
+    reauthCtx = o;
     N.openModal(
       '<div class="modal-head"><h3>관리자 비밀번호 재인증</h3><button class="btn-glass btn-xs" data-close>닫기</button></div>' +
-      '<p class="hero-description" style="font-size:13px">권한 변경은 중요한 작업이라 비밀번호로 다시 확인해요.</p>' +
-      '<form id="reauthForm" class="stack-form"><div class="field-group"><label for="reauthPw">관리자 비밀번호</label><input type="password" id="reauthPw" autocomplete="current-password" placeholder="비밀번호"></div>' +
+      '<div class="reauth-action">🔐 <b>' + esc(o.action || '관리자 작업') + '</b> 작업은 중요한 관리자 작업이라 비밀번호로 다시 확인해요.</div>' +
+      (o.desc ? '<p class="muted-note" style="margin:6px 0 0">' + esc(o.desc) + '</p>' : '') +
+      '<form id="reauthForm" class="stack-form" style="margin-top:12px"><div class="field-group"><label for="reauthPw">관리자 비밀번호</label><input type="password" id="reauthPw" autocomplete="current-password" placeholder="비밀번호"></div>' +
       '<div class="reauth-error" id="reauthErr" hidden></div>' +
-      '<div class="modal-actions"><button type="submit" class="btn-glass-primary" id="btnReauthConfirm">재인증 후 권한 저장</button></div></form>'
+      '<div class="modal-actions"><button type="submit" class="btn-glass-primary" id="btnReauthConfirm">' + esc(o.confirmLabel || '재인증 후 실행') + '</button></div></form>'
     );
-    const bd = $('#noteModal'); bd.querySelector('[data-close]').addEventListener('click', N.closeModal);
+    const bd = $('#noteModal');
+    bd.querySelector('[data-close]').addEventListener('click', () => { reauthCtx = null; N.closeModal(); });
     $('#reauthForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const pw = $('#reauthPw').value;
+      const pwEl = $('#reauthPw');
+      const pw = pwEl.value;
       const err = $('#reauthErr'); err.hidden = true;
       const user = auth.currentUser;
       try {
         const cred = firebase.auth.EmailAuthProvider.credential(user.email, pw);
         await user.reauthenticateWithCredential(cred);
-        // 성공: 권한 저장
-        const d = A.permDraft;
-        // 계층 불변식 재확인 (UI 상태 기준)
-        N.PERM_KEYS.forEach((k) => { d.admin[k] = true; if (N.PERM_USER_NEVER.indexOf(k) >= 0) d.user[k] = false; if (!d.subadmin[k]) d.user[k] = false; });
-        await db.ref('permissions').set(d);
-        const diff = []; N.PERM_KEYS.forEach((k) => { if (A.perms && ((A.perms.subadmin[k] !== d.subadmin[k]) || (A.perms.user[k] !== d.user[k]))) diff.push(k + ': sub=' + d.subadmin[k] + ', user=' + d.user[k]); });
-        await N.logAdmin('permission.update', { detail: '권한 관리 변경 (재인증 완료) · ' + (diff.join('; ') || '변경 내용 확인').slice(0, 400), reauthenticated: true });
-        A.perms = JSON.parse(JSON.stringify(d)); N.ctx.perms = A.perms;
-        N.closeModal(); N.toast('권한을 저장했어요.', 'success');
+        pwEl.value = ''; // 비밀번호는 어디에도 보관하지 않는다
+        reauthCtx = null;
+        N.closeModal();
+        await o.onVerified();
       } catch (errr) {
-        await N.logAdmin('perm.reauth_fail', { detail: '권한 변경 재인증 실패 (잘못된 비밀번호)', reauthenticated: false });
-        err.hidden = false; err.textContent = '비밀번호가 올바르지 않아요. 권한은 저장되지 않았어요.';
+        await N.logAdmin(o.failEvent || 'admin.reauth_fail', { detail: '재인증 실패 (잘못된 비밀번호) · ' + (o.action || '관리자 작업'), reauthenticated: false });
+        err.hidden = false; err.textContent = '비밀번호가 올바르지 않아요. 작업이 실행되지 않았어요.';
       }
     });
+  }
+  async function savePermsAfterReauth() {
+    try {
+      const d = A.permDraft;
+      // 계층 불변식 재확인 (UI 상태 기준)
+      N.PERM_KEYS.forEach((k) => { d.admin[k] = true; if (N.PERM_USER_NEVER.indexOf(k) >= 0) d.user[k] = false; if (!d.subadmin[k]) d.user[k] = false; });
+      await db.ref('permissions').set(d);
+      const diff = []; N.PERM_KEYS.forEach((k) => { if (A.perms && ((A.perms.subadmin[k] !== d.subadmin[k]) || (A.perms.user[k] !== d.user[k]))) diff.push(k + ': sub=' + d.subadmin[k] + ', user=' + d.user[k]); });
+      await N.logAdmin('permission.update', { detail: '권한 관리 변경 (재인증 완료) · ' + (diff.join('; ') || '변경 내용 확인').slice(0, 400), reauthenticated: true });
+      A.perms = JSON.parse(JSON.stringify(d)); N.ctx.perms = A.perms;
+      N.toast('권한을 저장했어요.', 'success');
+    } catch (e) { N.toast('권한을 저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
   }
 
   /* ════════════════════════════ UID 제재 ════════════════════════════════ */
@@ -1804,17 +2016,30 @@
 
   /* ════════════════════════════ 접속 기록 / 운영 로그 ════════════════════ */
   function fillSelectOptions(sel, options) { const cur = sel.value; sel.innerHTML = '<option value="">전체</option>' + options; if (cur) sel.value = cur; }
-  function renderAccessTab() {
-    const evSel = $('#accessEvent');
-    if (evSel.options.length <= 1) fillSelectOptions(evSel, Object.keys(N.ACCESS_EVENTS).map((k) => '<option value="' + esc(k) + '">' + esc(N.ACCESS_EVENTS[k]) + '</option>').join(''));
+  function filteredAccessRows() {
+    const ev = $('#accessEvent').value;
     const q = ($('#accessSearch').value || '').trim().toLowerCase();
-    const ev = evSel.value;
     const logs = A.d.accessLogs || {};
-    const rows = Object.keys(logs).map((id) => Object.assign({ _id: id }, logs[id])).filter((l) => {
+    return Object.keys(logs).map((id) => Object.assign({ _id: id }, logs[id])).filter((l) => {
       if (ev && l.event !== ev) return false;
       if (q) { const hay = [l.email, l.uid, l.path, l.ip, l.role].join(' ').toLowerCase(); if (hay.indexOf(q) < 0) return false; }
       return true;
-    }).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 300);
+    }).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  }
+  function filteredLogRows() {
+    const ev = $('#logEvent').value;
+    const q = ($('#logSearch').value || '').trim().toLowerCase();
+    const logs = A.d.adminLogs || {};
+    return Object.keys(logs).map((id) => Object.assign({ _id: id }, logs[id])).filter((l) => {
+      if (ev && l.event !== ev) return false;
+      if (q) { const hay = [l.event, l.actorEmail, l.actorUid, l.targetEmail, l.targetUid, l.noteId, l.detail].join(' ').toLowerCase(); if (hay.indexOf(q) < 0) return false; }
+      return true;
+    }).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  }
+  function renderAccessTab() {
+    const evSel = $('#accessEvent');
+    if (evSel.options.length <= 1) fillSelectOptions(evSel, Object.keys(N.ACCESS_EVENTS).map((k) => '<option value="' + esc(k) + '">' + esc(N.ACCESS_EVENTS[k]) + '</option>').join(''));
+    const rows = filteredAccessRows().slice(0, 300);
     $('#accessTbody').innerHTML = rows.length ? rows.map((l) =>
       '<tr><td>' + esc(N.fmt(l.ts, true)) + '</td><td><span class="badge badge-slate">' + esc(N.ACCESS_EVENTS[l.event] || l.event) + '</span></td><td>' + esc(l.email || '-') + '</td><td>' + esc(N.ROLE_LABEL[l.role] || l.role || '-') + '</td>' +
       '<td class="mono" style="font-size:11px">' + esc(l.path || '-') + (l.noteId ? '<div style="color:#8a93a3">' + esc(l.noteId) + '</div>' : '') + '</td>' +
@@ -1825,14 +2050,7 @@
   function renderLogsTab() {
     const evSel = $('#logEvent');
     if (evSel.options.length <= 1) fillSelectOptions(evSel, Object.keys(N.AUDIT_EVENTS).map((k) => '<option value="' + esc(k) + '">' + esc(N.AUDIT_EVENTS[k]) + '</option>').join(''));
-    const q = ($('#logSearch').value || '').trim().toLowerCase();
-    const ev = evSel.value;
-    const logs = A.d.adminLogs || {};
-    const rows = Object.keys(logs).map((id) => Object.assign({ _id: id }, logs[id])).filter((l) => {
-      if (ev && l.event !== ev) return false;
-      if (q) { const hay = [l.event, l.actorEmail, l.actorUid, l.targetEmail, l.targetUid, l.noteId, l.detail].join(' ').toLowerCase(); if (hay.indexOf(q) < 0) return false; }
-      return true;
-    }).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 300);
+    const rows = filteredLogRows().slice(0, 300);
     $('#logsTbody').innerHTML = rows.length ? rows.map((l) =>
       '<tr><td>' + esc(N.fmt(l.ts, true)) + '</td><td><span class="badge badge-indigo">' + esc(N.AUDIT_EVENTS[l.event] || l.event) + '</span></td>' +
       '<td>' + esc(l.actorEmail || l.actorUid) + ' <span style="color:#8a93a3">(' + esc(N.ROLE_LABEL[l.actorRole] || l.actorRole || '') + ')</span></td>' +
@@ -1840,6 +2058,28 @@
       '<td style="max-width:320px;white-space:normal;overflow-wrap:anywhere">' + esc(l.detail || '') + '</td>' +
       '<td>' + (l.reauthenticated === true ? '<span class="badge badge-green">재인증</span>' : l.reauthenticated === false ? '<span class="badge badge-red">재인증 실패</span>' : '') + (l.selfApproved === true ? ' <span class="badge badge-violet">본인 승인</span>' : '') + '</td></tr>'
     ).join('') : '<tr><td colspan="7" class="muted-note">운영 로그가 없어요.</td></tr>';
+  }
+  async function exportAccessCsv() {
+    const rows = filteredAccessRows();
+    const head = ['시각', '이벤트', '이메일', 'UID', '권한', '경로', '노트 ID', '화면 너비', '화면 높이', '비율', 'DPR', 'IP', 'UA'];
+    const lines = [head.map(csvCell).join(',')];
+    rows.forEach((l) => lines.push([N.fmt(l.ts, true), N.ACCESS_EVENTS[l.event] || l.event, l.email || '', l.uid || '', N.ROLE_LABEL[l.role] || l.role || '', l.path || '', l.noteId || '', l.screenW, l.screenH, l.aspect, l.dpr, l.ip || '', l.ua || ''].map(csvCell).join(',')));
+    const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+    const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+    N.downloadText('personal-note-access-logs-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '.csv', csv, 'text/csv');
+    try { await N.logAdmin('admin.export_access_csv', { detail: '접속 기록 CSV 내보내기 · ' + rows.length + '건' }); } catch (_) {}
+    N.toast(rows.length + '건의 접속 기록을 CSV로 내보냈어요.', 'success');
+  }
+  async function exportLogsCsv() {
+    const rows = filteredLogRows();
+    const head = ['시각', '이벤트', '행위자 이메일', '행위자 UID', '행위자 권한', '대상 이메일', '대상 UID', '노트 ID', '상세', '재인증', '본인 승인'];
+    const lines = [head.map(csvCell).join(',')];
+    rows.forEach((l) => lines.push([N.fmt(l.ts, true), N.AUDIT_EVENTS[l.event] || l.event, l.actorEmail || '', l.actorUid || '', N.ROLE_LABEL[l.actorRole] || l.actorRole || '', l.targetEmail || '', l.targetUid || '', l.noteId || '', l.detail || '', l.reauthenticated === true ? 'Y' : (l.reauthenticated === false ? 'N' : ''), l.selfApproved === true ? 'Y' : ''].map(csvCell).join(',')));
+    const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+    const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+    N.downloadText('personal-note-admin-logs-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '.csv', csv, 'text/csv');
+    try { await N.logAdmin('admin.export_logs_csv', { detail: '운영 로그 CSV 내보내기 · ' + rows.length + '건' }); } catch (_) {}
+    N.toast(rows.length + '건의 운영 로그를 CSV로 내보냈어요.', 'success');
   }
 
   /* ════════════════════════════ 시스템 설정 ══════════════════════════════ */
@@ -1852,9 +2092,32 @@
     setIf('#rlWeekly', typeof rl.weekly === 'number' ? rl.weekly : -1);
     setIf('#rlMonthly', typeof rl.monthly === 'number' ? rl.monthly : -1);
     setIf('#rlSessionMinutes', typeof rl.sessionMinutes === 'number' ? rl.sessionMinutes : 30);
-    const cb = (sel, v) => { const el = $(sel); if (el && document.activeElement !== el) el.checked = v === true; };
+    const cb = (sel, v) => { const el = $(sel); if (el && document.activeElement !== el && el.dataset.dirty !== '1') el.checked = v === true; };
     cb('#setAutoApprove', st.autoApproveSignup); cb('#setAutoApproveShare', st.autoApproveShare); cb('#setAutoApproveChange', st.autoApproveShareChanges); cb('#setMaintToggle', st.maintenanceMode);
-    setIf('#setMaintMsg', st.maintenanceMessage || '');
+    // 점검 모드 · 공지 배너 입력은 사용자가 수정 중(dirty)이면 서버 설정으로 덮어쓰지 않는다 (재인증 모달 중에도 선택 유지)
+    { const el = $('#setMaintMsg'); if (el && document.activeElement !== el && el.dataset.dirty !== '1') el.value = st.maintenanceMessage || ''; }
+    cb('#setNoticeBannerOn', st.noticeBannerEnabled);
+    { const el = $('#setNoticeBanner'); if (el && document.activeElement !== el && el.dataset.dirty !== '1') el.value = st.noticeBanner || ''; }
+  }
+  function saveNoticeBanner() {
+    const on = $('#setNoticeBannerOn').checked === true;
+    const txt = String($('#setNoticeBanner').value || '').trim().slice(0, 300);
+    if (on && !txt) { N.toast('공지 배너를 켜려면 공지 내용을 입력해 주세요.', 'error'); return; }
+    openReauthModal({
+      action: '전역 공지 배너 저장',
+      desc: '워크스페이스와 /share/ 게스트 페이지 상단에 표시될 공지 배너를 ' + (on ? '켭니다.' : '끕니다.'),
+      confirmLabel: '재인증 후 공지 배너 저장',
+      onVerified: async () => {
+        try {
+          await db.ref('settings/noticeBanner').set(txt);
+          await db.ref('settings/noticeBannerEnabled').set(on);
+          await db.ref('settings/updatedAt').set(sv()); await db.ref('settings/updatedBy').set(A.uid);
+          await N.logAdmin('settings.update', { detail: '전역 공지 배너 ' + (on ? 'ON' : 'OFF') + (txt ? ' · ' + txt.slice(0, 120) : '') });
+          ['#setNoticeBannerOn', '#setNoticeBanner'].forEach((s) => { const el = $(s); if (el) delete el.dataset.dirty; });
+          N.toast('전역 공지 배너를 저장했어요.', 'success');
+        } catch (e) { N.toast('공지 배너를 저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+      }
+    });
   }
   async function saveSettingChild(key, value, logEvent, detail) {
     try {
@@ -1892,7 +2155,7 @@
     $('#btnAdminLoadingLogout').addEventListener('click', async () => { try { await auth.signOut(); } catch (_) {} });
 
     // 필터/검색
-    ['notesSearch', 'notesStatus', 'notesFlag'].forEach((id) => $('#' + id).addEventListener('input', () => renderTab(A.tab)));
+    ['notesSearch', 'notesStatus', 'notesFlag', 'notesMode'].forEach((id) => { const el = $('#' + id); if (el) el.addEventListener('input', () => renderTab(A.tab)); });
     ['shareFilter', 'shareStatusFilter'].forEach((id) => $('#' + id).addEventListener('input', () => renderTab(A.tab)));
     ['accSearch', 'accRole', 'accStatus', 'accMod'].forEach((id) => $('#' + id).addEventListener('input', () => renderAccountsTab()));
     ['accessSearch', 'accessEvent'].forEach((id) => $('#' + id).addEventListener('input', () => renderAccessTab()));
@@ -1910,9 +2173,15 @@
 
     // 개요 / 세션 카드 클릭(위임)
     document.addEventListener('click', (e) => {
-      const t = e.target.closest ? e.target.closest('[data-sel-note],[data-hist],[data-watch-live],[data-join-session],[data-stop-session],[data-approve-share],[data-reject-share],[data-approve-change],[data-reject-change],[data-force-revoke],[data-share-edit-perms],[data-approve-user],[data-reject-user],[data-user-status],[data-mod-user-timeout],[data-mod-user-ban],[data-mod-user-release],[data-limit-approve],[data-limit-reject],[data-mod-release],[data-ip-release],[data-pl-revoke],[data-pl-edit],[data-acc-edit-limit],[data-acc-edit-memo],[data-uid-copy],[data-pl-revoke],[data-ae-sec-up],[data-ae-sec-down],[data-ae-sec-del],[data-ae-lnk-up],[data-ae-lnk-down],[data-ae-lnk-del],[data-je-sec-up],[data-je-sec-down],[data-je-sec-del],[data-je-lnk-del]') : null;
+      if (e.target.closest && e.target.closest('input[type="checkbox"], .note-admin-chk')) return;
+      const t = e.target.closest ? e.target.closest('[data-copy],[data-uid-copy],[data-sel-note],[data-hist],[data-watch-live],[data-join-session],[data-stop-session],[data-approve-share],[data-reject-share],[data-approve-change],[data-reject-change],[data-force-revoke],[data-share-edit-perms],[data-approve-user],[data-reject-user],[data-user-status],[data-mod-user-timeout],[data-mod-user-ban],[data-mod-user-release],[data-limit-approve],[data-limit-reject],[data-mod-release],[data-ip-release],[data-pl-revoke],[data-pl-edit],[data-acc-edit-limit],[data-acc-edit-memo],[data-uid-copy],[data-ae-sec-up],[data-ae-sec-down],[data-ae-sec-del],[data-ae-lnk-up],[data-ae-lnk-down],[data-ae-lnk-del],[data-je-sec-up],[data-je-sec-down],[data-je-sec-del],[data-je-lnk-del]') : null;
       if (!t) return;
       const d = t.dataset;
+      if (d.copy || d.uidCopy) {
+        const txt = d.copy || d.uidCopy;
+        N.copyText(txt).then((ok) => N.toast(ok ? '복사됨: ' + String(txt).slice(0, 80) : '복사하지 못했어요.', ok ? 'success' : 'error', 1800));
+        return;
+      }
       if (d.selNote) { A.selNoteId = d.selNote; A.editNote = null; A.shareOpen = false; renderNotesTab(); renderNoteDetail(); return; }
       if (d.hist) { A.histOpen[d.hist] = !A.histOpen[d.hist]; renderHistoryTimeline(A.selNoteId); return; }
       if (d.watchLive) { openWatch(d.watchLive); return; }
@@ -1922,7 +2191,7 @@
       if (d.rejectShare) { rejectShare(d.rejectShare); return; }
       if (d.approveChange) { decideChange(d.approveChange, true); return; }
       if (d.rejectChange) { decideChange(d.rejectChange, false); return; }
-      if (d.forceRevoke) { const [n, u] = parsePair(d.forceRevoke); forceUnshare(n, u); return; }
+      if (d.forceRevoke) { const [n, u] = parsePair(d.forceRevoke); openReauthModal({ action: '강제 공유 해제', desc: '노트 「' + noteTitle(n) + '」의 ' + (emailOfUid(u) || u) + ' 강제 공유를 해제합니다.', confirmLabel: '재인증 후 강제 해제', onVerified: () => forceUnshare(n, u) }); return; }
       if (d.shareEditPerms) { openSharePermsModal(d.shareEditPerms); return; }
       if (d.approveUser) { setUserStatus(d.approveUser, 'approved'); return; }
       if (d.rejectUser) { setUserStatus(d.rejectUser, 'rejected'); return; }
@@ -1934,11 +2203,11 @@
       if (d.limitReject) { rejectLimitRequest(d.limitReject); return; }
       if (d.modRelease) { releaseUidModeration(d.modRelease); return; }
       if (d.ipRelease) { releaseIpBan(d.ipRelease); return; }
-      if (d.plRevoke) { revokePublicLink(d.plRevoke); return; }
+      if (d.plRevoke) { openReauthModal({ action: '외부 공개 링크 해제', desc: '공개 링크 /share/?p=' + d.plRevoke + ' 를 해제합니다. 게스트 접근이 즉시 차단됩니다.', confirmLabel: '재인증 후 공개 링크 해제', onVerified: () => revokePublicLink(d.plRevoke) }); return; }
       if (d.plEdit) { openPublicLinkPermModal(d.plEdit); return; }
       if (d.accEditLimit) { openEditLimitModal(d.accEditLimit); return; }
       if (d.accEditMemo) { openEditMemoModal(d.accEditMemo); return; }
-      if (d.uidCopy) { try { navigator.clipboard.writeText(d.uidCopy); N.toast('UID 복사됨: ' + d.uidCopy, 'success', 1600); } catch (_) {} return; }
+      if (d.uidCopy) { N.copyText(d.uidCopy).then((ok) => N.toast(ok ? 'UID 복사됨: ' + d.uidCopy : '복사하지 못했어요.', ok ? 'success' : 'error', 1600)); return; }
       // 관리자 노트 편집기 섹션/링크 조작
       if (A.editNote && (d.aeSecUp || d.aeSecDown || d.aeSecDel || d.aeLnkUp || d.aeLnkDown || d.aeLnkDel)) {
         const c = A.editNote.content;
@@ -1966,6 +2235,7 @@
       const el = e.target;
       if (!el || !el.classList) return;
       if (el.classList.contains('acc-chk')) { if (el.checked) A.accSel[el.dataset.accChk] = true; else delete A.accSel[el.dataset.accChk]; renderAccountsTab(); return; }
+      if (el.classList.contains('note-admin-chk')) { if (el.checked) A.notesSel[el.dataset.noteChk] = true; else delete A.notesSel[el.dataset.noteChk]; renderNotesBulkBar(); return; }
       if (el.classList.contains('perm-chk')) {
         const role = el.dataset.role, perm = el.dataset.perm;
         if (role === 'admin') { el.checked = true; return; }
@@ -2000,13 +2270,37 @@
       }
     });
 
+    // 전체 노트 일괄 작업 / 내보내기
+    $('#notesSelectAll').addEventListener('change', (e) => {
+      const ids = A.notesFilteredIds || [];
+      if (e.target.checked) ids.forEach((id) => { A.notesSel[id] = true; }); else A.notesSel = {};
+      renderNotesTab();
+    });
+    $('#btnBulkLock').addEventListener('click', () => openBulkLockFlow(true));
+    $('#btnBulkUnlock').addEventListener('click', () => openBulkLockFlow(false));
+    $('#btnNotesBulkTrash').addEventListener('click', () => openBulkTrashFlow(true));
+    $('#btnNotesBulkRestore').addEventListener('click', () => openBulkTrashFlow(false));
+    $('#btnExportJson').addEventListener('click', exportBackupJson);
+    $('#btnExportAccessCsv').addEventListener('click', exportAccessCsv);
+    $('#btnExportLogsCsv').addEventListener('click', exportLogsCsv);
+    $('#btnSaveNoticeBanner').addEventListener('click', saveNoticeBanner);
+    ['#setMaintToggle', '#setMaintMsg', '#setNoticeBannerOn', '#setNoticeBanner'].forEach((s) => {
+      const el = $(s); if (!el) return;
+      el.addEventListener('input', () => { el.dataset.dirty = '1'; });
+      el.addEventListener('change', () => { el.dataset.dirty = '1'; });
+    });
+
     // 노트 상세 버튼들
     $('#btnAdminEdit').addEventListener('click', enterAdminEdit);
     $('#btnAdminDeleteToggle').addEventListener('click', adminToggleDelete);
     $('#btnAdminLockToggle').addEventListener('click', adminToggleLock);
     $('#btnAdminTransfer').addEventListener('click', openTransferModal);
     $('#btnAdminShareToggle').addEventListener('click', () => { A.shareOpen = !A.shareOpen; renderDetailShares(A.selNoteId, notes()[A.selNoteId]); });
-    $('#btnAdminKillSwitch').addEventListener('click', () => { if (A.selNoteId) killSwitchNote(A.selNoteId); });
+    $('#btnAdminKillSwitch').addEventListener('click', () => {
+      if (!A.selNoteId) return;
+      const id = A.selNoteId;
+      openReauthModal({ action: '공유 전체 강제 해제 (Kill Switch)', desc: '노트 「' + noteTitle(id) + '」의 모든 공유를 즉시 해제하고 진행 중인 실시간 편집도 중지합니다.', confirmLabel: '재인증 후 전체 해제', onVerified: () => killSwitchNote(id) });
+    });
     $('#btnPublicLinkQuick').addEventListener('click', () => { const id = A.selNoteId; switchTab('publicLinks'); const sel = $('#plNote'); if (sel) sel.value = id; const inp = $('#plSlug'); if (inp) inp.focus(); });
     $('#btnWatchLiveDetail').addEventListener('click', () => { if (A.selNoteId) openWatch(A.selNoteId); });
     $('#btnAeAddSection').addEventListener('click', () => { if (!A.editNote) return; A.editNote.content.sections.push({ id: N.newId('s'), heading: '', body: '', deleted: false }); renderAdminEditSections(); });
@@ -2048,7 +2342,9 @@
     $('#btnExportCsv').addEventListener('click', exportAccountsCsv);
 
     // 권한 관리
-    $('#btnSavePerms').addEventListener('click', openReauthModal);
+    $('#btnSavePerms').addEventListener('click', () => openReauthModal({
+      action: '권한 관리 저장', desc: '권한 매트릭스를 저장하면 부관리자·일반 사용자의 권한이 바뀝니다.', confirmLabel: '재인증 후 권한 저장', failEvent: 'perm.reauth_fail', onVerified: savePermsAfterReauth
+    }));
     $('#btnDefaultPerms').addEventListener('click', () => { A.permDraft = N.defaultPerms(); renderPermsTab(); updateUserPermLocks(); });
     $('#btnInitPerms').addEventListener('click', () => { A.permDraft = N.defaultPerms(); renderPermsTab(); updateUserPermLocks(); });
 
@@ -2077,15 +2373,21 @@
     $('#btnSaveAutoApprove').addEventListener('click', () => saveSettingChild('autoApproveSignup', $('#setAutoApprove').checked === true, 'signup.autoapprove_toggle', '회원가입 자동 승인 ' + ($('#setAutoApprove').checked ? 'ON' : 'OFF')));
     $('#btnSaveAutoApproveShare').addEventListener('click', () => saveSettingChild('autoApproveShare', $('#setAutoApproveShare').checked === true, 'share.autoapprove_toggle', '공유 요청 자동 승인 ' + ($('#setAutoApproveShare').checked ? 'ON' : 'OFF')));
     $('#btnSaveAutoApproveChange').addEventListener('click', () => saveSettingChild('autoApproveShareChanges', $('#setAutoApproveChange').checked === true, 'settings.update', '공유 권한 변경 자동 승인 ' + ($('#setAutoApproveChange').checked ? 'ON' : 'OFF')));
-    $('#btnSaveMaintenance').addEventListener('click', async () => {
+    $('#btnSaveMaintenance').addEventListener('click', () => {
       const on = $('#setMaintToggle').checked === true; const msgTxt = $('#setMaintMsg').value.trim().slice(0, 200);
-      try {
-        await db.ref('settings/maintenanceMode').set(on);
-        await db.ref('settings/maintenanceMessage').set(msgTxt);
-        await db.ref('settings/updatedAt').set(sv()); await db.ref('settings/updatedBy').set(A.uid);
-        await N.logAdmin('maintenance.toggle', { detail: '긴급 점검 모드 ' + (on ? 'ON' : 'OFF') + (msgTxt ? ' · ' + msgTxt : '') });
-        N.toast('긴급 점검 모드를 ' + (on ? '켰어요 (관리자 외 읽기 전용)' : '껐어요') + '.', 'success');
-      } catch (e) { N.toast('저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+      openReauthModal({
+        action: '점검 모드 전환', desc: '긴급 점검(전체 읽기 전용) 모드를 ' + (on ? '켜고 안내 문구를 저장합니다.' : '끕니다.'), confirmLabel: '재인증 후 점검 모드 저장',
+        onVerified: async () => {
+          try {
+            await db.ref('settings/maintenanceMode').set(on);
+            await db.ref('settings/maintenanceMessage').set(msgTxt);
+            await db.ref('settings/updatedAt').set(sv()); await db.ref('settings/updatedBy').set(A.uid);
+            await N.logAdmin('maintenance.toggle', { detail: '긴급 점검 모드 ' + (on ? 'ON' : 'OFF') + (msgTxt ? ' · ' + msgTxt : '') });
+            ['#setMaintToggle', '#setMaintMsg'].forEach((s) => { const el = $(s); if (el) delete el.dataset.dirty; });
+            N.toast('긴급 점검 모드를 ' + (on ? '켰어요 (관리자 외 읽기 전용)' : '껐어요') + '.', 'success');
+          } catch (e) { N.toast('저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+        }
+      });
     });
   }
   async function openUidQuickMod(uid, kind) {

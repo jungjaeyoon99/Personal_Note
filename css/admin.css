@@ -102,6 +102,26 @@ table.accounts-table tr.selected td { background: #f0f1ff; }
 
 .reauth-error { color: var(--danger); font-size: 12px; margin-top: 6px; }
 
+/* ── 개요: 최근 7일 활동 차트 (Inline SVG) ─────────────────────────────── */
+.activity-chart-wrap { overflow-x: auto; }
+.activity-chart { display: block; width: 100%; max-width: 760px; height: auto; }
+.activity-chart .chart-axis { fill: #8a93a3; font-size: 10.5px; font-weight: 650; }
+.activity-chart .bar-login { fill: #6366f1; }
+.activity-chart .bar-edit { fill: #10b981; }
+.chart-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; color: #48536b; }
+.chart-legend { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.chart-legend .sw-login { background: #6366f1; }
+.chart-legend .sw-edit { background: #10b981; }
+/* ── 빠른 복사 알약 / 전체 노트 일괄 바 ─────────────────────────── */
+.copy-pill { display: inline-flex; align-items: center; padding: 1px 7px; margin-left: 4px; border: 1px solid #dfe5f0; border-radius: 999px; background: #f6f8fd; color: #5148c9; font-size: 10.5px; font-weight: 750; cursor: pointer; line-height: 1.6; }
+.copy-pill:hover { border-color: #b9bdf7; background: #eef0ff; }
+.notes-bulk-bar { padding: 10px 12px; margin-bottom: 12px; }
+.notes-bulk-bar .bulk-row { gap: 8px; }
+.an-note .an-top { display: flex; align-items: flex-start; gap: 6px; }
+.an-note .an-top .an-title { flex: 1; min-width: 0; }
+.note-admin-chk { width: 15px; height: 15px; margin: 2px 0 0 0; flex: none; accent-color: var(--accent); }
+
 @media (max-width: 1000px) {
   .notes-admin-grid { grid-template-columns: 1fr; }
   .two-col { grid-template-columns: 1fr; }
