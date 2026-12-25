@@ -319,6 +319,10 @@ setGroup('static');
   check('root $other validate:false', R.$other && R.$other['.validate'] === false);
   check('adminLogs append-only', R.adminLogs.$logId['.write'].includes('data.exists() === false'));
   check('accessLogs append-only', R.accessLogs.$logId['.write'].includes('data.exists() === false'));
+  check('adminLogs .read requires actual subadmin role (not subadmin permission alone)', R.adminLogs['.read'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && root.child('permissions').child('subadmin').child('viewAuditLogs').val() === true") && R.adminLogs['.read'].includes("val() !== 'subadmin') && root.child('permissions').child('user').child('viewAuditLogs').val() === true"));
+  check('accessLogs .read requires actual subadmin role (not subadmin permission alone)', R.accessLogs['.read'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && root.child('permissions').child('subadmin').child('viewAccessLogs').val() === true") && R.accessLogs['.read'].includes("val() !== 'subadmin') && root.child('permissions').child('user').child('viewAccessLogs').val() === true"));
+  check('adminLogs actorRole bound to caller real role (no admin/subadmin spoof)', R.adminLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'admin' && newData.child('actorRole').val() === 'admin'") && R.adminLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && newData.child('actorRole').val() === 'subadmin'") && R.adminLogs.$logId['.validate'].includes("val() !== 'subadmin') && newData.child('actorRole').val() === 'user'"));
+  check('accessLogs role bound to caller real role (no admin/subadmin spoof)', R.accessLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'admin' && newData.child('role').val() === 'admin'") && R.accessLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && newData.child('role').val() === 'subadmin'") && R.accessLogs.$logId['.validate'].includes("val() !== 'subadmin') && newData.child('role').val() === 'user'"));
   check('emailIndex write binds key to lowercased email', R.emailIndex.$emailKey['.write'].includes('auth.token.email') && R.emailIndex.$emailKey['.validate'].includes('.replace('));
   check('userShareInbox mirrors noteShares', R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')"));
   check('note validate non-admin ownerUid immutable (ADMIN-only transfer)', R.notes.$noteId['.validate'].includes('previousOwnerUid') && R.notes.$noteId['.validate'].includes("val() === now"));
@@ -1282,6 +1286,77 @@ setGroup('unauth');
 setGroup('user');
 {
   check('non-admin cannot write admin-only reauth_fail / export / bulk logs', ['admin.reauth_fail', 'admin.export_json', 'admin.export_access_csv', 'admin.export_logs_csv', 'admin.bulk_lock', 'admin.bulk_unlock', 'admin.bulk_trash', 'admin.bulk_restore'].every((ev, i) => !tryWrite('uid-user', 'adminLogs/u20x' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'user' }), buildRoot())));
+}
+
+/* ════════════════ 2AM ADVERSARIAL PROBES — role-gated log read · role spoof · new-feature escalation ══ */
+setGroup('user');
+{
+  // (A) 로그 열람 권한 상승 회귀 방지 — permissions.subadmin.view* 만 켜져도 일반 user 가 읽으면 안 된다
+  const Rlogs = buildRoot((r) => { r.permissions.subadmin.viewAccessLogs = true; r.permissions.subadmin.viewAuditLogs = true; r.accessLogs.a1 = mkAccess({ ts: T0 }); r.adminLogs.g1 = mkLog({ ts: T0 }); });
+  check('adversarial: approved user (role user) CANNOT read accessLogs even with subadmin.viewAccessLogs ON', !tryRead('uid-user', 'accessLogs', Rlogs) && !tryRead('uid-user', 'accessLogs/a1', Rlogs));
+  check('adversarial: approved user (role user) CANNOT read adminLogs even with subadmin.viewAuditLogs ON', !tryRead('uid-user', 'adminLogs', Rlogs) && !tryRead('uid-user', 'adminLogs/g1', Rlogs));
+  check('adversarial: another user (uid-other) CANNOT read logs with subadmin perms ON', !tryRead('uid-other', 'adminLogs/g1', Rlogs) && !tryRead('uid-other', 'accessLogs/a1', Rlogs));
+  check('adversarial: pending user CANNOT read logs with subadmin perms ON', !tryRead('uid-pend', 'adminLogs/g1', Rlogs) && !tryRead('uid-pend', 'accessLogs/a1', Rlogs));
+  check('adversarial: subadmin CAN read logs when subadmin perms ON (role check passes)', tryRead('uid-sub', 'accessLogs/a1', Rlogs) && tryRead('uid-sub', 'adminLogs/g1', Rlogs));
+  const Roff = buildRoot((r) => { r.permissions.subadmin.viewAccessLogs = false; r.permissions.subadmin.viewAuditLogs = false; r.accessLogs.a1 = mkAccess({ ts: T0 }); r.adminLogs.g1 = mkLog({ ts: T0 }); });
+  check('adversarial: subadmin CANNOT read logs when perms OFF', !tryRead('uid-sub', 'accessLogs/a1', Roff) && !tryRead('uid-sub', 'adminLogs/g1', Roff));
+
+  // (B) 감사 로그 역할 위조 차단
+  const R0 = buildRoot();
+  check('adversarial: user adminLog actorRole=admin spoof DENIED', !tryWrite('uid-user', 'adminLogs/sp1', mkLog({ event: 'note.edit', actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'admin', ts: NOW }), R0));
+  check('adversarial: user adminLog actorRole=subadmin spoof DENIED', !tryWrite('uid-user', 'adminLogs/sp2', mkLog({ event: 'note.edit', actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'subadmin', ts: NOW }), R0));
+  check('adversarial: user adminLog actorRole=user ALLOWED (own real role)', tryWrite('uid-user', 'adminLogs/sp3', mkLog({ event: 'note.edit', actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'user', ts: NOW }), R0));
+  check('adversarial: subadmin adminLog actorRole=admin spoof DENIED', !tryWrite('uid-sub', 'adminLogs/sp4', mkLog({ event: 'note.edit', actorUid: 'uid-sub', actorEmail: EMAILS['uid-sub'], actorRole: 'admin', ts: NOW }), R0));
+  check('adversarial: subadmin adminLog actorRole=subadmin ALLOWED (own real role)', tryWrite('uid-sub', 'adminLogs/sp5', mkLog({ event: 'note.edit', actorUid: 'uid-sub', actorEmail: EMAILS['uid-sub'], actorRole: 'subadmin', ts: NOW }), R0));
+  check('adversarial: user accessLog role=admin spoof DENIED', !tryWrite('uid-user', 'accessLogs/sp1', mkAccess({ role: 'admin', ts: NOW }), R0));
+  check('adversarial: user accessLog role=subadmin spoof DENIED', !tryWrite('uid-user', 'accessLogs/sp2', mkAccess({ role: 'subadmin', ts: NOW }), R0));
+  check('adversarial: user accessLog role="" (legacy blank) DENIED', !tryWrite('uid-user', 'accessLogs/sp3', mkAccess({ role: '', ts: NOW }), R0));
+  check('adversarial: subadmin accessLog role=subadmin ALLOWED (own real role)', tryWrite('uid-sub', 'accessLogs/sp4', mkAccess({ uid: 'uid-sub', email: EMAILS['uid-sub'], role: 'subadmin', ts: NOW }), R0));
+  check('adversarial: subadmin accessLog role=user spoof DENIED', !tryWrite('uid-sub', 'accessLogs/sp5', mkAccess({ uid: 'uid-sub', email: EMAILS['uid-sub'], role: 'user', ts: NOW }), R0));
+
+  // (C) 20-feature adversarial — pending/rejected user & new fields
+  check('adversarial: pending user cannot create own userNotes pinned index', !tryWrite('uid-pend', 'userNotes/uid-pend/pn1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R0));
+  check('adversarial: pending user cannot create note carrying label/tag', !tryWrite('uid-pend', 'notes/n-pend1', mkNote({ ownerUid: 'uid-pend', ownerEmail: EMAILS['uid-pend'], createdBy: 'uid-pend', updatedBy: 'uid-pend', revNumber: 1, createdAt: NOW, updatedAt: NOW, label: 'indigo', tag: '시험' }), R0));
+  check('adversarial: rejected user cannot pin via userNotes', !tryWrite('uid-rej', 'userNotes/uid-rej/pn1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R0));
+  check('adversarial: user cannot write admin-only reauth/bulk/export log events', ['admin.reauth_fail', 'admin.bulk_lock', 'admin.bulk_trash', 'admin.export_json'].every((ev, i) => !tryWrite('uid-user', 'adminLogs/adv' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'user' }), R0)));
+  check('adversarial: user cannot write or hard-delete settings noticeBanner', !tryWrite('uid-user', 'settings/noticeBanner', 'hack', R0) && !tryWrite('uid-user', 'settings/noticeBanner', null, buildRoot((r) => { r.settings.noticeBanner = 'x'; })));
+  check('adversarial: user cannot pin via another user userNotes index', !tryWrite('uid-user', 'userNotes/uid-other/n-o1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R0));
+}
+
+setGroup('subadmin');
+{
+  const R0 = buildRoot();
+  const RsubLogs = buildRoot((r) => { r.permissions.subadmin.viewAccessLogs = true; r.permissions.subadmin.viewAuditLogs = true; });
+  check('adversarial: subadmin with logs perms ON still cannot write admin-only logs', ['admin.bulk_lock', 'admin.export_json', 'admin.reauth_fail', 'admin.export_logs_csv'].every((ev, i) => !tryWrite('uid-sub', 'adminLogs/sadv' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-sub', actorEmail: EMAILS['uid-sub'], actorRole: 'subadmin' }), RsubLogs)));
+  check('adversarial: subadmin cannot write settings noticeBanner (parent/child)', !tryWrite('uid-sub', 'settings/noticeBanner', 'x', R0) && !tryWrite('uid-sub', 'settings/noticeBannerEnabled', true, R0));
+  check('adversarial: subadmin cannot set label/tag on another user note', !tryWrite('uid-sub', 'notes/n-u1', editedNote(R0.notes['n-u1'], 'uid-sub', { label: 'rose', tag: 'x' }), R0));
+  check('adversarial: subadmin cannot pin via another user userNotes index', !tryWrite('uid-sub', 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R0));
+  check('adversarial: subadmin cannot hard-delete noteHistory/adminLogs', !tryWrite('uid-sub', 'noteHistory/n-u1/r1', null, R0) && !tryWrite('uid-sub', 'adminLogs/g1', null, R0));
+}
+
+setGroup('admin');
+{
+  const R0 = buildRoot();
+  check('adversarial: admin (no users profile yet) can write settings noticeBanner before profile exists', tryWrite('uid-fresh-admin', 'settings/noticeBanner', '📢 공지', R0));
+  check('adversarial: admin adminLog actorRole=user spoof DENIED', !tryWrite('uid-admin', 'adminLogs/adm1', mkLog({ event: 'note.edit', ts: NOW, actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'user' }), R0));
+  check('adversarial: admin accessLog role=admin ALLOWED', tryWrite('uid-admin', 'accessLogs/adm2', mkAccess({ uid: 'uid-admin', email: EMAILS['uid-admin'], role: 'admin', ts: NOW }), R0));
+  check('adversarial: admin cannot grant user role log permissions (matrix validation)', !tryWrite('uid-admin', 'permissions', (() => { const p = defaultPerms(); p.subadmin.viewAuditLogs = true; p.user.viewAuditLogs = true; return p; })(), R0));
+  check('adversarial: admin cannot write roles even to promote self/others', !tryWrite('uid-admin', 'roles/uid-user', 'admin', R0) && !tryWrite('uid-admin', 'roles/uid-admin', 'subadmin', R0));
+}
+
+setGroup('unauth');
+{
+  const R0 = buildRoot((r) => { r.settings.noticeBanner = '📢'; r.settings.noticeBannerEnabled = true; });
+  check('adversarial: unauth cannot read userNotes pinned index (owner only/admin)', !tryRead(null, 'userNotes/uid-user/n-u1', R0) && !tryRead(null, 'userNotes', R0));
+  check('adversarial: unauth cannot write userNotes pinned index', !tryWrite(null, 'userNotes/uid-drop/pn1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, R0));
+  check('adversarial: unauth cannot write notes label/tag without a public link', !tryWrite(null, 'notes/n-u1', editedNote(R0.notes['n-u1'], 'guest', { label: 'rose', tag: 'x' }), R0));
+  check('adversarial: unauth cannot write admin.* logs', ['admin.reauth_fail', 'admin.bulk_lock', 'admin.export_json'].every((ev, i) => !tryWrite(null, 'adminLogs/ua' + i, mkLog({ event: ev, ts: NOW, actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'admin' }), R0)));
+  const Rg = guestRoot();
+  const Redit = guestRoot({ perms: { view: true, edit: true, realtime: false } });
+  check('adversarial: guest cannot write userNotes pinned index even with edit link', !tryWrite(null, 'userNotes/uid-user/n-u1', { active: true, deleted: false, updatedAt: NOW, pinned: true }, Redit));
+  check('adversarial: guest cannot write settings noticeBanner', !tryWrite(null, 'settings/noticeBanner', 'hack', Rg) && !tryWrite(null, 'settings/noticeBannerEnabled', true, Rg));
+  check('adversarial: guest cannot write new admin-only log events even with edit link', ['admin.bulk_lock', 'admin.bulk_trash', 'admin.export_json', 'admin.reauth_fail'].every((ev, i) => !tryWrite(null, 'adminLogs/gadv' + i, mkLog({ event: ev, ts: NOW, actorUid: 'guest', actorEmail: 'guest@public-link', actorRole: 'guest' }), Redit)));
+  check('adversarial: guest cannot write label/tag via view-only link', !tryWrite(null, 'notes/n-u1', editedNote(Rg.notes['n-u1'], 'guest', { label: 'rose', tag: 'x' }), Rg));
 }
 
 /* ════════════════════════════ SUMMARY ══════════════════════════════════════ */

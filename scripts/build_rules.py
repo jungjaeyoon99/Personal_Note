@@ -1268,7 +1268,8 @@ log_validate = (
     "&& newData.child('event').isString() && (" + " || ".join(f"newData.child('event').val() === '{e}'" for e in ADMIN_LOG_EVENTS) + ") "
     "&& newData.child('actorUid').isString() && newData.child('actorUid').val() === auth.uid "
     "&& " + str_child("actorEmail", 160) + " "
-    "&& newData.child('actorRole').isString() && (newData.child('actorRole').val() === 'admin' || newData.child('actorRole').val() === 'subadmin' || newData.child('actorRole').val() === 'user') "
+    # actorRole 은 '신고한 역할' 이 아니라 auth.uid 의 실제 역할과 일치해야 한다 (감사 로그 역할 위조 차단)
+    "&& newData.child('actorRole').isString() && ((" + ADMIN + " && newData.child('actorRole').val() === 'admin') || (" + ROLE_SUB + " && newData.child('actorRole').val() === 'subadmin') || (" + ROLE_USER + " && newData.child('actorRole').val() === 'user')) "
     "&& newData.child('ts').isNumber() && newData.child('ts').val() === now "
     "&& newData.child('detail').isString() && newData.child('detail').val().length <= 500 "
     "&& newData.child('deleted').isBoolean() && newData.child('deleted').val() === false "
@@ -1282,7 +1283,9 @@ log_write = (
     "&& newData.child('actorUid').val() === auth.uid && newData.child('ts').val() === now "
     "&& newData.child('deleted').val() === false"
 )
-log_read = "auth != null && (" + ADMIN + f" || ({APPROVED} && root.child('permissions').child('subadmin').child('viewAuditLogs').val() === true))"
+# 읽기 권한은 반드시 실제 역할(ROLE_SUB/ROLE_USER)까지 확인한다 — permissions.subadmin 만 보면
+# 관리자가 부관리자에게 로그 열람 권한을 켠 순간 모든 승인된 일반 user 도 adminLogs 를 읽을 수 있다.
+log_read = "auth != null && (" + ADMIN + f" || {can('viewAuditLogs')})"
 adminLogs = {
     ".read": log_read,
     ".write": False,
@@ -1304,7 +1307,8 @@ access_validate = (
     "&& newData.child('event').isString() && (" + " || ".join(f"newData.child('event').val() === '{e}'" for e in ACCESS_EVENTS) + ") "
     "&& newData.child('uid').isString() && newData.child('uid').val() === auth.uid "
     "&& " + str_child("email", 160) + " "
-    "&& newData.child('role').isString() && (newData.child('role').val() === 'admin' || newData.child('role').val() === 'subadmin' || newData.child('role').val() === 'user' || newData.child('role').val() === '') "
+    # role 은 auth.uid 의 실제 역할과 일치해야 한다 (접속 기록 역할 위조 차단)
+    "&& newData.child('role').isString() && ((" + ADMIN + " && newData.child('role').val() === 'admin') || (" + ROLE_SUB + " && newData.child('role').val() === 'subadmin') || (" + ROLE_USER + " && newData.child('role').val() === 'user')) "
     "&& " + str_child("path", 200) + " "
     "&& newData.child('ts').isNumber() && newData.child('ts').val() === now "
     "&& " + int_child("screenW", 0, 20000) + " && " + int_child("screenH", 0, 20000) + " "
@@ -1314,7 +1318,8 @@ access_validate = (
     "&& newData.child('deleted').isBoolean() && newData.child('deleted').val() === false "
     "&& " + opt_str("noteId", 64)
 )
-access_read = "auth != null && (" + ADMIN + f" || ({APPROVED} && root.child('permissions').child('subadmin').child('viewAccessLogs').val() === true))"
+# (log_read 와 같은 이유로 실제 역할까지 확인)
+access_read = "auth != null && (" + ADMIN + f" || {can('viewAccessLogs')})"
 accessLogs = {
     ".read": access_read,
     ".write": False,

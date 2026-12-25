@@ -1873,6 +1873,7 @@
         N.closeModal();
         await o.onVerified();
       } catch (errr) {
+        pwEl.value = ''; // 실패한 비밀번호도 입력칸에 남기지 않는다
         await N.logAdmin(o.failEvent || 'admin.reauth_fail', { detail: '재인증 실패 (잘못된 비밀번호) · ' + (o.action || '관리자 작업'), reauthenticated: false });
         err.hidden = false; err.textContent = '비밀번호가 올바르지 않아요. 작업이 실행되지 않았어요.';
       }
