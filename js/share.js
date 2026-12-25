@@ -317,8 +317,8 @@
       const note = Object.assign({}, G.note || {});
       const draftNow = Object.assign({}, G.draft || rt.draft || {});
       const content = rt.liveContent;
-      const newNote = Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true, sections: N.sectionsMap(content.sections), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
-      const lm = N.linksMap(content.links);
+      const newNote = Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true, sections: N.sectionsMapForWrite(content.sections, note, 'guest'), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
+      const lm = N.linksMapForWrite(content.links, note, 'guest');
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
       await db.ref('notes/' + G.noteId).set(newNote);

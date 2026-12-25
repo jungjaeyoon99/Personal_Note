@@ -16,8 +16,8 @@
     tab: 'mine', currentNoteId: null,
     editing: false, editContent: null,
     rt: null, rtTimer: null,
-    pendingLimit: null,
-    trashSel: {}, focus: false, mdPreview: false, editorPreview: false,
+    pendingLimit: null, limitL: {},
+    trashSel: {}, trashVisibleIds: [], focus: false, mdPreview: false, editorPreview: false,
     unsubs: [], blockTimer: null, bindersReady: false,
     authMode: 'login', pendingDisplayName: ''
   };
@@ -240,13 +240,14 @@
     Object.keys(S.myShareL).forEach((id) => { try { userRef('noteShares/' + id + '/' + S.uid).off('value', S.myShareL[id]); } catch (_) {} });
     Object.keys(S.draftL).forEach((id) => { try { userRef('realtimeDrafts/' + id).off('value', S.draftL[id]); } catch (_) {} });
     Object.keys(S.presL).forEach((id) => { try { userRef('realtimePresence/' + id).off('value', S.presL[id]); } catch (_) {} });
-    S.noteL = {}; S.shareL = {}; S.myShareL = {}; S.draftL = {}; S.presL = {};
+    Object.keys(S.limitL).forEach((id) => { try { userRef('limitRequests/' + id).off('value', S.limitL[id]); } catch (_) {} });
+    S.noteL = {}; S.shareL = {}; S.myShareL = {}; S.draftL = {}; S.presL = {}; S.limitL = {};
     S.ownIndex = {}; S.inbox = {}; S.notes = {}; S.sharesByNote = {}; S.myShares = {}; S.drafts = {}; S.presence = {};
     S.publicLinks = {}; S.publicLinkP = {};
     S.pendingLimit = null;
     if (S.rtTimer) { clearInterval(S.rtTimer); S.rtTimer = null; }
     S.rt = null; S.editing = false; S.editContent = null; S.currentNoteId = null;
-    S.trashSel = {}; S.mdPreview = false; S.editorPreview = false;
+    S.trashSel = {}; S.trashVisibleIds = []; S.mdPreview = false; S.editorPreview = false;
     setFocusMode(false);
   }
 
@@ -343,14 +344,30 @@
 
   async function loadPendingLimitRequest() {
     S.pendingLimit = null;
+    let ids = [];
     try {
       const idx = await userRef('userLimitReqIndex/' + S.uid).once('value');
-      const ids = idx.exists() ? Object.keys(idx.val() || {}) : [];
-      for (const id of ids) {
-        try { const r = await userRef('limitRequests/' + id).once('value'); if (r.exists() && r.val().status === 'pending') { S.pendingLimit = Object.assign({ id: id }, r.val()); break; } } catch (_) {}
-      }
+      ids = idx.exists() ? Object.keys(idx.val() || {}) : [];
     } catch (_) {}
+    let found = false;
+    for (const id of ids) {
+      try { const r = await userRef('limitRequests/' + id).once('value'); if (r.exists() && r.val().status === 'pending' && !found) { S.pendingLimit = Object.assign({ id: id }, r.val()); found = true; } } catch (_) {}
+    }
     renderLimitBar();
+    // 관리자가 승인·거절하면 새로고침 없이 '검토 중' 상태가 풀리도록 내 요청 레코드를 실시간으로 지켜본다.
+    ids.forEach((id) => {
+      if (S.limitL[id]) return;
+      const cb = (s) => {
+        const v = s.exists() ? s.val() : null;
+        if (v && v.status === 'pending') {
+          if (!S.pendingLimit || S.pendingLimit.id !== id) { S.pendingLimit = Object.assign({ id: id }, v); renderLimitBar(); }
+        } else if (S.pendingLimit && S.pendingLimit.id === id) {
+          S.pendingLimit = null; renderLimitBar();
+        }
+      };
+      S.limitL[id] = cb;
+      userRef('limitRequests/' + id).on('value', cb, () => {});
+    });
   }
 
   function subscribeNote(id) {
@@ -597,12 +614,13 @@
     else ids = [];
     const q = String(($('#noteSearch') && $('#noteSearch').value) || '').trim().toLowerCase();
     const sortMode = ($('#noteSort') && $('#noteSort').value) || 'pinned';
+    ids = sortNoteIds(ids.filter((id) => S.notes[id] && noteMatchesQuery(id, S.notes[id], q)), sortMode);
     if (S.tab === 'trash') {
       const valid = {}; ids.forEach((id) => { if (S.trashSel[id]) valid[id] = true; }); S.trashSel = valid;
     }
-    const totalIds = ids.slice();
-    ids = sortNoteIds(ids.filter((id) => S.notes[id] && noteMatchesQuery(id, S.notes[id], q)), sortMode);
-    renderTrashBulkBar(totalIds.length);
+    // 휴지통 일괄 선택/복구는 '지금 목록에 보이는' 노트만 대상으로 한다 (검색 필터와 일치)
+    S.trashVisibleIds = S.tab === 'trash' ? ids.slice() : [];
+    renderTrashBulkBar();
     const list = $('#noteList');
     const empty = $('#noteListEmpty');
     if (!ids.length) { list.innerHTML = ''; empty.hidden = false; const p = empty.querySelector('p'); const h = empty.querySelector('h3');
@@ -637,14 +655,15 @@
         '</span></div>';
     }).join('');
   }
-  function renderTrashBulkBar(totalTrash) {
+  function renderTrashBulkBar() {
     const bar = $('#trashBulkBar'); if (!bar) return;
     const on = S.tab === 'trash';
     bar.hidden = !on;
     if (!on) return;
-    const sel = Object.keys(S.trashSel).filter((id) => S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
+    const visible = (S.trashVisibleIds || []).filter((id) => S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
+    const sel = visible.filter((id) => S.trashSel[id]);
     $('#trashSelCount').textContent = sel.length + '개 선택';
-    $('#trashSelectAll').checked = totalTrash > 0 && sel.length === totalTrash;
+    $('#trashSelectAll').checked = visible.length > 0 && sel.length === visible.length;
     $('#btnTrashBulkRestore').disabled = sel.length === 0;
   }
 
@@ -683,9 +702,9 @@
     const d = S.drafts[id];
     const rtActive = !!(d && d.active === true);
     $('#viewerRtBadge').hidden = !rtActive;
-    $('#viewerMeta').textContent = (caps.isOwner ? '내 노트' : '공유받은 노트 · 소유자 ' + note.ownerUid) + ' · rev ' + note.revNumber + ' · 수정 ' + N.fmt(note.updatedAt);
+    $('#viewerMeta').textContent = (caps.isOwner ? '내 노트' : '공유받은 노트 · 소유자 ' + (note.ownerEmail || note.ownerUid)) + ' · rev ' + note.revNumber + ' · 수정 ' + N.fmt(note.updatedAt);
     $('#viewerStats').textContent = N.statsLine(N.bodyTextOf(content));
-    const interactive = caps.canEdit === true && note.deleted !== true && note.locked !== true && !isMaint();
+    const interactive = caps.canEdit === true && note.deleted !== true && note.locked !== true && (!isMaint() || isAdmin());
     const bodyHtml = (text, sid) => S.mdPreview
       ? N.markdownLite(text, { sid: sid, interactive: interactive })
       : N.renderPlainBody(text, { sid: sid, interactive: interactive });
@@ -1079,11 +1098,11 @@
       const newNote = Object.assign({}, note, {
         title: String(content.title || '').slice(0, 200),
         singleMode: content.singleMode === true,
-        sections: N.sectionsMap(content.sections),
+        sections: N.sectionsMapForWrite(content.sections, note, S.uid),
         revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1,
         updatedAt: N.SV(), updatedBy: S.uid, deleted: false
       });
-      const lm = N.linksMap(content.links);
+      const lm = N.linksMapForWrite(content.links, note, S.uid);
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
       await userRef('notes/' + id).set(newNote);
@@ -1303,7 +1322,7 @@
   async function onChecklistToggle(el) {
     const id = S.currentNoteId; const note = S.notes[id]; if (!note) return;
     const caps = noteCaps(id);
-    if (!caps.canEdit || note.deleted === true || note.locked === true || isMaint()) { renderViewer(); return; }
+    if (!caps.canEdit || note.deleted === true || note.locked === true || (isMaint() && !isAdmin())) { renderViewer(); return; }
     const lineIdx = parseInt(el.dataset.line, 10);
     const sid = el.dataset.sid;
     const content = N.contentFromNote(note);
@@ -1411,6 +1430,11 @@
     const id = S.currentNoteId; const note = S.notes[id]; if (!note) return;
     const caps = noteCaps(id);
     if (!caps.canDelete) { N.toast('삭제 권한이 없어요.', 'error'); return; }
+    if (deleted === false) {
+      const lim = N.effectiveMaxNotes(S.settings, S.moderation, S.role);
+      const count = ownedActiveCount();
+      if (lim !== -1 && count >= lim) { N.toast('노트 한도(' + count + ' / ' + lim + ')를 초과해 복구할 수 없어요. 한도를 먼저 늘려 주세요.', 'error', 6000); return; }
+    }
     const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: deleted });
     if (deleted) { newNote.deletedAt = N.SV(); newNote.deletedBy = S.uid; } else { delete newNote.deletedAt; delete newNote.deletedBy; }
     const before = N.snapshotOfNote(note);
@@ -1617,11 +1641,10 @@
   /* ── 이벤트 바인딩 ───────────────────────────────────────────────────── */
   let eventsBound = false;
   function syncTabButtons() {
-    $$('.wstab').forEach((b) => b.classList.toggle('active', b.dataset.wstab === S.tab));
+    $$('.workspace-tabs .tab-glass').forEach((b) => b.classList.toggle('active', b.dataset.wstab === S.tab));
   }
   function bindDom() {
     if (eventsBound) return; eventsBound = true;
-    $$('.wstab').forEach((b) => b.dataset.wstab = b.dataset.wstab || '');
     // 탭 (data-wstab 속성 부여)
     $$('.workspace-tabs .tab-glass').forEach((b) => {
       if (!b.dataset.wstab) {
@@ -1645,7 +1668,7 @@
     $('#btnTrashBulkRestore').addEventListener('click', restoreTrashSelected);
     $('#trashSelectAll').addEventListener('change', (e) => {
       if (S.tab !== 'trash') return;
-      const ids = Object.keys(S.notes).filter((id) => S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted === true && S.ownIndex[id] && S.ownIndex[id].active !== false);
+      const ids = (S.trashVisibleIds || []).filter((id) => S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted === true && S.ownIndex[id] && S.ownIndex[id].active !== false);
       if (e.target.checked) ids.forEach((id) => { S.trashSel[id] = true; }); else S.trashSel = {};
       renderNoteList();
     });
@@ -1665,7 +1688,7 @@
       if (el.classList.contains('chk-toggle')) { onChecklistToggle(el); return; }
       if (el.classList.contains('trash-chk')) {
         if (el.checked) S.trashSel[el.dataset.trashChk] = true; else delete S.trashSel[el.dataset.trashChk];
-        renderTrashBulkBar(Object.keys(S.notes).filter((id) => S.notes[id] && S.notes[id].ownerUid === S.uid && S.notes[id].deleted === true).length);
+        renderTrashBulkBar();
         return;
       }
       if (el.id === 'editLabel') { const c = activeContent(); if (c) { c.label = el.value; touchLive(); } return; }

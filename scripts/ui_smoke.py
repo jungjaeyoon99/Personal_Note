@@ -2389,6 +2389,105 @@ def main():
             C.check("cancelling kill switch re-auth executes nothing (note rev unchanged, no note.kill_switch log)", mock_get(pa, "notes/n-user1")["revNumber"] == before_ks and not any(l.get("event") == "note.kill_switch" for l in (mock_get(pa, "adminLogs") or {}).values()))
             no_denied(pa, "admin 20-features bulk/export")
 
+            # ── 3AM 회귀 검증(별도 컨텍스트): (1) 워크스페이스 탭 활성 pill 동기화 (2) 휴지통 단건 복구 노트 한도 검사
+            #    (3) 한도 상향 요청 거절 시 사용자 화면 실시간 반영
+            #    (4) 실시간 세션 중 소프트 삭제한 섹션을 '다른 참여자/관리자'가 종료·저장해도 커밋(규칙 deletedAt===now/deletedBy===auth.uid) ──
+            seed_r = build_seed()
+            for rid, rtitle, rdel in [("n-user2", "두 번째 노트", False), ("n-user3", "세 번째 노트", False), ("n-trash1", "휴지통 노트", True)]:
+                rn = {"ownerUid": "uid-user", "ownerEmail": EMAILS["uid-user"], "title": rtitle,
+                      "sections": {"s1": sec("s1", "섹션", "본문 " + rtitle)}, "revNumber": 1, "createdAt": T0, "updatedAt": T0,
+                      "createdBy": "uid-user", "updatedBy": "uid-user", "deleted": rdel}
+                if rdel:
+                    rn["deletedAt"] = T0
+                    rn["deletedBy"] = "uid-user"
+                seed_r["notes"][rid] = rn
+                seed_r["userNotes"]["uid-user"][rid] = {"active": True, "deleted": False, "updatedAt": T0}
+            seed_r["notes"]["n-rt1"]["sections"]["s2"] = sec("s2", "둘째 협업 섹션", "두 번째 섹션 본문", 1)
+            seed_r["limitRequests"]["req-pend"] = {"uid": "uid-user", "email": EMAILS["uid-user"], "currentLimit": 3, "requestedLimit": 6, "reason": "노트가 더 필요해요", "status": "pending", "createdAt": T0, "updatedAt": T0, "deleted": False}
+            seed_r["userLimitReqIndex"]["uid-user"] = {"req-pend": True}
+            rctx, _ = make_context(browser, seed_r, base, bridge=True)
+            ru = new_page(rctx, uid="uid-user", errs=all_errs.setdefault("regression", []), url=base)
+            ru.wait_for_selector("#viewWorkspace:not([hidden])", timeout=12000)
+            ru.wait_for_selector('#noteList .note-card[data-note="n-user1"]', timeout=8000)
+            C.set_group("user")
+            for rtab in ["shared", "inbox", "trash", "mine"]:
+                ru.click('.workspace-tabs .tab-glass[data-wstab="' + rtab + '"]')
+                ru.wait_for_timeout(120)
+                r_act = ru.evaluate("() => Array.from(document.querySelectorAll('.workspace-tabs .tab-glass')).filter((b) => b.classList.contains('active')).map((b) => b.dataset.wstab)")
+                C.check("workspace tab pill follows click: " + rtab, r_act == [rtab], str(r_act))
+            C.check("limit bar shows pending request state at load", ru.locator("#limitBar").is_visible() and ru.locator("#pendingLimitNote").is_visible() and "기다리는" in ru.locator("#limitInfo").inner_text(), ru.locator("#limitInfo").inner_text())
+            ru.click('.workspace-tabs .tab-glass[data-wstab="trash"]')
+            ru.wait_for_selector('#noteList .note-card[data-note="n-trash1"]', timeout=8000)
+            ru.click('#noteList .note-card[data-note="n-trash1"]')
+            ru.wait_for_selector("#noteViewer:not([hidden])")
+            ru.click("#btnRestoreNote")
+            ru.wait_for_timeout(450)
+            C.check("single restore blocked at note limit (3/3 → n-trash1 stays deleted)", mock_get(ru, "notes/n-trash1").get("deleted") is True and any("한도" in t for t in toast_texts(ru)), str(toast_texts(ru)))
+            ru.click('.workspace-tabs .tab-glass[data-wstab="mine"]')
+
+            # 한도 상향 요청: 관리자가 거절하면 사용자 화면의 '검토 중' 표시가 새로고침 없이 풀린다
+            ra = new_page(rctx, uid="uid-admin", errs=all_errs.setdefault("regression-admin", []), url=base + "admin/")
+            ra.wait_for_selector("#adminMain:not([hidden])", timeout=12000)
+            C.set_group("admin")
+            admin_tab(ra, "limitRequests")
+            ra.wait_for_selector('[data-limit-reject="req-pend"]', timeout=8000)
+            ra.click('[data-limit-reject="req-pend"]')
+            ra.wait_for_function("window.__mockGet('limitRequests/req-pend').status === 'rejected'", timeout=8000)
+            ru.wait_for_function("document.getElementById('pendingLimitNote').hidden && !document.getElementById('btnRequestLimit').hidden", timeout=8000)
+            C.check("limit request rejected → user's pending bar clears live & 재요청 button reappears", ru.locator("#pendingLimitNote").is_hidden() and ru.locator("#btnRequestLimit").is_visible())
+
+            # 실시간 세션: uid-user 가 섹션을 소프트 삭제한 뒤 '다른 참여자(소유자 uid-mate)'가 세션을 종료해도 노트가 저장되어야 한다
+            C.set_group("user")
+            ru.click('.workspace-tabs .tab-glass[data-wstab="shared"]')
+            ru.wait_for_selector('#noteList .note-card[data-note="n-rt1"]', timeout=8000)
+            ru.click('#noteList .note-card[data-note="n-rt1"]')
+            ru.wait_for_selector("#noteViewer:not([hidden])")
+            ru.wait_for_function("!document.getElementById('btnRealtimeStart').disabled && !document.getElementById('btnRealtimeStart').hidden", timeout=8000)
+            ru.click("#btnRealtimeStart")
+            ru.wait_for_selector("#rtToolbar:not([hidden])", timeout=8000)
+            ru.wait_for_selector('[data-sec-del="s1"]', timeout=8000)
+            ru.click('[data-sec-del="s1"]')
+            ru.wait_for_timeout(600)
+            C.check("RT live draft carries soft-deleted section s1", ((mock_get(ru, "realtimeDrafts/n-rt1") or {}).get("live", {}).get("sections") or {}).get("s1", {}).get("deleted") is True)
+            rm = new_page(rctx, uid="uid-mate", errs=all_errs.setdefault("regression-mate", []), url=base)
+            rm.wait_for_selector("#viewWorkspace:not([hidden])", timeout=10000)
+            rm.click('.workspace-tabs .tab-glass[data-wstab="mine"]')
+            rm.wait_for_selector('#noteList .note-card[data-note="n-rt1"]', timeout=8000)
+            rm.click('#noteList .note-card[data-note="n-rt1"]')
+            rm.wait_for_selector("#noteViewer:not([hidden])")
+            rm.wait_for_selector("#btnJoinRealtime:not([hidden])", timeout=8000)
+            rm.click("#btnJoinRealtime")
+            rm.wait_for_selector("#rtToolbar:not([hidden])", timeout=8000)
+            rm.wait_for_timeout(300)
+            r_rev = mock_get(rm, "notes/n-rt1")["revNumber"]
+            rm.click("#btnRtEnd")
+            rm.wait_for_function("(r) => window.__mockGet('notes/n-rt1').revNumber === r + 1", arg=r_rev, timeout=8000)
+            r_note = mock_get(rm, "notes/n-rt1")
+            C.check("realtime: another participant ends session after section soft-delete → note committed (s1 deleted, rev+1)", r_note["sections"]["s1"].get("deleted") is True and r_note["revNumber"] == r_rev + 1, str(r_note.get("sections")))
+            no_denied(rm, "realtime cross-participant commit")
+
+            # 관리자 '현재 내용 저장 후 중지' 도 다른 사람이 삭제한 섹션을 커밋할 수 있어야 한다
+            C.set_group("admin")
+            ru.wait_for_function("document.getElementById('noteViewer') && !document.getElementById('noteViewer').hidden", timeout=8000)
+            ru.wait_for_function("!document.getElementById('btnRealtimeStart').disabled && !document.getElementById('btnRealtimeStart').hidden", timeout=8000)
+            ru.click("#btnRealtimeStart")
+            ru.wait_for_selector("#rtToolbar:not([hidden])", timeout=8000)
+            ru.wait_for_selector('[data-sec-del="s2"]', timeout=8000)
+            ru.click('[data-sec-del="s2"]')
+            ru.wait_for_timeout(600)
+            admin_tab(ra, "sessions")
+            ra.wait_for_selector('[data-stop-session="n-rt1"]', timeout=8000)
+            ra.click('[data-stop-session="n-rt1"]')
+            ra.wait_for_selector("#btnStopSave", timeout=8000)
+            r_rev2 = mock_get(ra, "notes/n-rt1")["revNumber"]
+            ra.click("#btnStopSave")
+            ra.wait_for_function("(r) => window.__mockGet('notes/n-rt1').revNumber === r + 1", arg=r_rev2, timeout=8000)
+            r_note2 = mock_get(ra, "notes/n-rt1")
+            C.check("admin save-stop commits a section soft-deleted by the user (s2 deleted, rev+1)", r_note2["sections"]["s2"].get("deleted") is True and r_note2["revNumber"] == r_rev2 + 1, str(r_note2.get("sections")))
+            no_denied(ra, "admin save-stop cross-user soft delete")
+            no_denied(ru, "3AM regression user")
+            ru.close(); rm.close(); ra.close(); rctx.close()
+
             # ── 스크린샷: 20 features 워크스페이스 / 관리자 ──
             C.set_group("user")
             pu.click('.tab-glass[data-wstab="mine"]')

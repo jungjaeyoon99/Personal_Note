@@ -544,10 +544,10 @@
     const newNote = Object.assign({}, note, {
       title: String(c.title || '').slice(0, 200) || '제목 없는 노트',
       singleMode: c.singleMode === true,
-      sections: N.sectionsMap(c.sections),
+      sections: N.sectionsMapForWrite(c.sections, note, A.uid),
       revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid
     });
-    const lm = N.linksMap(c.links);
+    const lm = N.linksMapForWrite(c.links, note, A.uid);
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
     delete newNote.deletedAt; delete newNote.deletedBy;
     const before = N.snapshotOfNote(note);
@@ -780,7 +780,7 @@
     const oldUid = note.ownerUid;
     let nuEmail = newEmail;
     if (!nuEmail) { try { const s = await db.ref('users/' + newUid + '/email').once('value'); nuEmail = s.val() || ''; } catch (_) {} }
-    const newNote = Object.assign({}, note, { ownerUid: newUid, ownerEmail: nuEmail || note.ownerEmail || '', previousOwnerUid: oldUid, transferredAt: sv(), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
+    const newNote = Object.assign({}, note, { ownerUid: newUid, ownerEmail: nuEmail || '', previousOwnerUid: oldUid, transferredAt: sv(), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
     await db.ref('notes/' + id).set(newNote);
     await db.ref('userNotes/' + oldUid + '/' + id).set({ active: false, deleted: true, transferred: true, transferredTo: newUid, updatedAt: sv() });
     await db.ref('userNotes/' + newUid + '/' + id).set({ active: true, deleted: false, transferredFrom: oldUid, updatedAt: sv() });
@@ -1055,9 +1055,10 @@
       const content = j.content;
       const newNote = Object.assign({}, note, {
         title: String(content.title || '').slice(0, 200) || '제목 없는 노트',
-        sections: N.sectionsMap(content.sections), revNumber: (note.revNumber || draftNow.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid
+        singleMode: content.singleMode === true,
+        sections: N.sectionsMapForWrite(content.sections, note, A.uid), revNumber: (note.revNumber || draftNow.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid
       });
-      const lm = N.linksMap(content.links);
+      const lm = N.linksMapForWrite(content.links, note, A.uid);
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
       await db.ref('notes/' + id).set(newNote);
@@ -1101,10 +1102,11 @@
         const note = Object.assign({}, notes()[noteId] || {});
         const content = N.contentFromSnapshot(draft.live);
         const newNote = Object.assign({}, note, {
-          title: String(content.title || '').slice(0, 200) || '제목 없는 노트', sections: N.sectionsMap(content.sections),
+          title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true,
+          sections: N.sectionsMapForWrite(content.sections, note, A.uid),
           revNumber: (note.revNumber || draft.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid
         });
-        const lm = N.linksMap(content.links);
+        const lm = N.linksMapForWrite(content.links, note, A.uid);
         if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
         delete newNote.deletedAt; delete newNote.deletedBy;
         await db.ref('notes/' + noteId).set(newNote);

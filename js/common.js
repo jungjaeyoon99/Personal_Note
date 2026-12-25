@@ -438,6 +438,27 @@
     });
     return out;
   };
+  // 노트 커밋(실시간 세션 종료·관리자 저장 등)용 맵: 세션 중 다른 참여자가 소프트 삭제한 섹션/링크는
+  // 규칙(section_validate / link_validate: 새 소프트 삭제는 deletedAt === now && deletedBy === auth.uid)을
+  // 만족하도록 커밋하는 사람 기준으로 정규화한다. 이미 삭제돼 있던 항목은 손대지 않는다.
+  N.sectionsMapForWrite = function (arr, prevNote, actorUid) {
+    const prev = (prevNote && prevNote.sections) || {};
+    const out = N.sectionsMap(arr);
+    Object.keys(out).forEach((id) => {
+      const rec = out[id]; const old = prev[id];
+      if (rec.deleted === true && !(old && old.deleted === true)) { rec.deletedAt = N.SV(); rec.deletedBy = actorUid; }
+    });
+    return out;
+  };
+  N.linksMapForWrite = function (arr, prevNote, actorUid) {
+    const prev = (prevNote && prevNote.links) || {};
+    const out = N.linksMap(arr);
+    Object.keys(out).forEach((id) => {
+      const rec = out[id]; const old = prev[id];
+      if (rec.deleted === true && !(old && old.deleted === true)) { rec.deletedAt = N.SV(); rec.deletedBy = actorUid; }
+    });
+    return out;
+  };
   N.snapshotFromContent = function (content, meta) {
     const c = content || { title: '', sections: [], links: [] };
     const snap = { title: String(c.title || '').slice(0, 200), deleted: !!(meta && meta.deleted), singleMode: !!(c.singleMode === true), sections: N.sectionsMap(c.sections), links: N.linksMap(c.links) };
