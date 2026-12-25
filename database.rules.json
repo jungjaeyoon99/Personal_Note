@@ -171,7 +171,7 @@
       "$emailKey": {
         ".read": "auth != null",
         ".write": "newData.exists() && auth != null && data.exists() === false && newData.child('uid').val() === auth.uid && newData.child('email').val() === auth.token.email && newData.child('createdAt').val() === now",
-        ".validate": "$emailKey.matches(/^[a-z0-9@,_%+-]{3,200}$/) && newData.exists() && newData.hasChildren(['uid','email','createdAt']) && newData.child('uid').isString() && newData.child('uid').val().length <= 64 && (newData.child('email').isString() && newData.child('email').val().length <= 160 && newData.child('email').val().matches(/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/)) && newData.child('createdAt').isNumber() && newData.child('createdAt').val() === now && newData.child('email').val().toLowerCase().replace(/\\./g, ',') === $emailKey",
+        ".validate": "$emailKey.matches(/^[a-z0-9@,_%+-]{3,200}$/) && newData.exists() && newData.hasChildren(['uid','email','createdAt']) && newData.child('uid').isString() && newData.child('uid').val().length <= 64 && (newData.child('email').isString() && newData.child('email').val().length <= 160 && newData.child('email').val().matches(/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/)) && newData.child('createdAt').isNumber() && newData.child('createdAt').val() === now && newData.child('email').val().toLowerCase().replace('.', ',') === $emailKey",
         "uid": {},
         "email": {},
         "createdAt": {},

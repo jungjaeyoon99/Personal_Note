@@ -210,6 +210,14 @@
       case 'call': {
         const c = node.callee;
         if (c.t === 'member') {
+          if (c.prop === 'replace') {
+            // RTDB 규칙 String.replace(substring, replacement):
+            //   · 인자는 정규식이 아니라 '일반 문자열' 부분문자열 (정규식 리터럴 불가)
+            //   · JS String.replace 와 달리 '모든' 일치 항목을 치환한다 (Firebase 공식 문서 명시).
+            //     예) 'first.mid.last@school.kr'.replace('.', ',') → 'first,mid,last@school,kr'
+            //   → JS 기본 .replace() 로 컴파일하면 첫 번째만 바뀌므로 __replaceAll 헬퍼로 변환.
+            return '__replaceAll(' + [genRuleJs(c.obj)].concat(node.args.map(genRuleJs)).join(', ') + ')';
+          }
           if (STR_METHODS[c.prop] === 1 && c.obj.t === 'call' && c.obj.callee.t === 'member' && c.obj.callee.prop === 'val') {
             // X.val().matches(re) → X.matches(re)  (스냅샷 메서드가 문자열 타입까지 검사)
             return genRuleJs(c.obj.callee.obj) + '.' + c.prop + '(' + node.args.map(genRuleJs).join(', ') + ')';
@@ -241,6 +249,16 @@
 
   /* 순서 비교 헬퍼 — 컴파일된 함수 본문 안에 그대로 넣는다. */
   const REL_PRELUDE = [
+    /* RTDB String.replace(substring, replacement) — 리터럴 부분문자열 전체 치환.
+       split/join 은 치환 문자열의 $&, $1 같은 특수 패턴을 해석하지 않아 리터럴 치환과 같다.
+       타입이 문자열이 아니면 실제 RTDB 처럼 타입 오류(→ 규칙 평가 false). */
+    'var __replaceAll = function (s, sub, rep) {',
+    "  if (typeof s !== 'string' || typeof sub !== 'string' || typeof rep !== 'string') {",
+    "    throw new Error('RTDB rules type error: replace() expects string arguments');",
+    '  }',
+    "  if (sub === '') return s;",
+    '  return s.split(sub).join(rep);',
+    '};',
     'var __rel = function (a, b, op) {',
     '  var ta = typeof a, tb = typeof b;',
     "  if (a === null || b === null || ta !== tb || (ta !== 'number' && ta !== 'string')) {",

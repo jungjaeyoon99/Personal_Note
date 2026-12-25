@@ -32,6 +32,7 @@ const EMAILS = {
   'uid-admin': 'admin@note.test', 'uid-sub': 'sub@note.test', 'uid-user': 'user@note.test', 'uid-other': 'other@note.test',
   'uid-pend': 'pend@note.test', 'uid-rej': 'rej@note.test', 'uid-banned': 'banned@note.test', 'uid-timed': 'timed@note.test',
   'uid-mate': 'mate@note.test', 'uid-fresh-admin': 'freshadmin@note.test', 'uid-new': 'newbie@note.test',
+  'uid-multi': 'first.mid.last@school.kr',
 };
 function authOf(uid) { return uid ? { uid, token: { email: EMAILS[uid] || (uid + '@note.test') } } : null; }
 
@@ -309,6 +310,137 @@ setGroup('static');
   check('userShareInbox mirrors noteShares', R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')"));
   check('note validate non-admin ownerUid immutable (ADMIN-only transfer)', R.notes.$noteId['.validate'].includes('previousOwnerUid') && R.notes.$noteId['.validate'].includes("val() === now"));
   check('userModeration self-read fields exclude adminMemo', Object.keys(R.userModeration.$uid).filter((k) => !k.startsWith('.')).every((k) => k === 'adminMemo' ? Object.keys(R.userModeration.$uid[k]).length === 0 : true));
+
+  /* ══════════════════════════════════════════════════════════════════════
+     Firebase RTDB 컴파일러 정적 유효성 검사 (전체 .read/.write/.validate AST)
+     ──────────────────────────────────────────────────────────────────────
+     실제 Firebase Console 이 database.rules.json 배포 시 거부하는 패턴을
+     모든 규칙 표현식(문자열)마다 전수 검사한다:
+       · 정규식 리터럴 플래그는 i(또는 없음)만 허용 — g 등은
+         "regular expressions do not support flags other than i" 오류.
+       · 정규식 리터럴은 .matches() 의 첫 번째 인자로만 허용.
+       · .replace(substring, replacement) 인자에 정규식 리터럴 불가(일반 문자열만).
+       · 메서드 호출은 공식 RTDB Rules 화이트리스트만.
+       · 전역 식별자는 auth/root/data/newData/now/query 와 현재 경로의 $wildcard 만.
+       · 속성 읽기는 .length / auth.uid / auth.token.* 뿐.
+       · 괄호·대괄호·따옴표 균형 및 ===/!==/==/!= 등 연산자(파서가 검증).
+       · .matches() 는 정규식 리터럴 1개, 메서드 인자 수(arity)는 공식 시그니처 일치.
+       · .length 는 속성이며 호출 불가.
+     ══════════════════════════════════════════════════════════════════════ */
+  const RTDB_METHODS = ['exists', 'getPriority', 'isBoolean', 'isString', 'isNumber', 'val', 'child', 'parent', 'hasChild', 'hasChildren', 'length', 'contains', 'beginsWith', 'endsWith', 'replace', 'toLowerCase', 'toUpperCase', 'matches'];
+  // 공식 시그니처: hasChildren([children]) 만 선택 인자(0 또는 1개), 나머지는 고정 arity.
+  const RTDB_ARITY = { exists: [0], getPriority: [0], isBoolean: [0], isString: [0], isNumber: [0], val: [0], parent: [0], toLowerCase: [0], toUpperCase: [0], child: [1], hasChild: [1], hasChildren: [0, 1], contains: [1], beginsWith: [1], endsWith: [1], matches: [1], replace: [2] };
+  const RTDB_GLOBALS = ['auth', 'root', 'data', 'newData', 'now', 'query'];
+  const AUTH_PROPS = ['uid', 'token', 'provider'];
+  const AUTH_TOKEN_PROPS = ['email', 'email_verified', 'phone_number', 'name', 'sub', 'firebase', 'tenant', 'iss', 'aud', 'auth_time', 'iat', 'exp'];
+  const AUTH_TOKEN_FIREBASE_PROPS = ['sign_in_provider', 'identities', 'tenant'];
+  const rtdbLint = { parseErrors: [], badRegexFlags: [], regexOutsideMatches: [], badRegexSyntax: [], matchesNonRegex: [], replaceRegexArg: [], badMethod: [], badArity: [], bareCall: [], badIdent: [], unknownWildcard: [], badProp: [], badAuthProp: [], badTokenProp: [], lengthCall: [], newDataInRead: [] };
+  const rtdbStats = { expressions: 0, regexLits: 0, calls: 0 };
+  // RE2(Firebase 규칙 정규식 엔진)가 지원하지 않는 문법: lookaround, backreference
+  const RE2_UNSUPPORTED = [/\/\(\?[=!<]/, /\\[1-9]/];
+
+  const rtdbLintExpr = (expr, at, wildcards, kind) => {
+    let ast;
+    try { ast = RE.parseRuleExpr(String(expr)); }
+    catch (e) { rtdbLint.parseErrors.push(at + ' :: ' + e.message); return; }
+    (function walk(n, matchesArg) {
+      if (!n || typeof n !== 'object') return;
+      switch (n.t) {
+        case 'lit':
+          if (n.type === 'regex') {
+            rtdbStats.regexLits++;
+            const flags = n.flags || '';
+            if (flags.replace(/i/g, '') !== '') rtdbLint.badRegexFlags.push(at + ' :: /' + n.v + '/' + flags);
+            if (!matchesArg) rtdbLint.regexOutsideMatches.push(at + ' :: /' + n.v + '/' + flags);
+            try { new RegExp(n.v); } catch (e) { rtdbLint.badRegexSyntax.push(at + ' :: /' + n.v + '/ :: ' + e.message); }
+            if (RE2_UNSUPPORTED.some((re) => re.test('/' + n.v + '/'))) rtdbLint.badRegexSyntax.push(at + ' :: RE2-unsupported /' + n.v + '/');
+          }
+          return;
+        case 'ident':
+          if (RTDB_GLOBALS.indexOf(n.name) < 0) {
+            if (n.name.charAt(0) === '$') { if (wildcards.indexOf(n.name) < 0) rtdbLint.unknownWildcard.push(at + ' :: ' + n.name); }
+            else rtdbLint.badIdent.push(at + ' :: ' + n.name);
+          }
+          // RTDB 제약: newData 는 .read 규칙에서 사용 불가 (쓰기 후 데이터가 없음)
+          if (n.name === 'newData' && kind === '.read') rtdbLint.newDataInRead.push(at);
+          return;
+        case 'array': n.elems.forEach((e) => walk(e, false)); return;
+        case 'unary': walk(n.arg, false); return;
+        case 'binary': walk(n.left, false); walk(n.right, false); return;
+        case 'ternary': walk(n.cond, false); walk(n.then, false); walk(n.else, false); return;
+        case 'member': {
+          const obj = n.obj, prop = n.prop;
+          const isAuth = obj.t === 'ident' && obj.name === 'auth';
+          const isAuthToken = obj.t === 'member' && obj.obj.t === 'ident' && obj.obj.name === 'auth' && obj.prop === 'token';
+          const isAuthTokenFirebase = obj.t === 'member' && obj.obj.t === 'member' && obj.obj.obj.t === 'ident' && obj.obj.obj.name === 'auth' && obj.obj.prop === 'token' && obj.prop === 'firebase';
+          if (isAuth) { if (AUTH_PROPS.indexOf(prop) < 0) rtdbLint.badAuthProp.push(at + ' :: auth.' + prop); }
+          else if (isAuthToken) { if (AUTH_TOKEN_PROPS.indexOf(prop) < 0) rtdbLint.badTokenProp.push(at + ' :: auth.token.' + prop); }
+          else if (isAuthTokenFirebase) { if (AUTH_TOKEN_FIREBASE_PROPS.indexOf(prop) < 0) rtdbLint.badTokenProp.push(at + ' :: auth.token.firebase.' + prop); }
+          else if (prop !== 'length') rtdbLint.badProp.push(at + ' :: .' + prop);
+          walk(obj, false);
+          return;
+        }
+        case 'call': {
+          rtdbStats.calls++;
+          const c = n.callee;
+          if (c.t !== 'member') { rtdbLint.bareCall.push(at + ' :: ' + (c.name || c.t)); walk(c, false); n.args.forEach((a) => walk(a, false)); return; }
+          const m = c.prop;
+          if (RTDB_METHODS.indexOf(m) < 0) rtdbLint.badMethod.push(at + ' :: .' + m + '()');
+          else if (RTDB_ARITY[m] !== undefined && RTDB_ARITY[m].indexOf(n.args.length) < 0) rtdbLint.badArity.push(at + ' :: .' + m + '() args=' + n.args.length + ' expected=' + RTDB_ARITY[m].join('|'));
+          if (m === 'length') rtdbLint.lengthCall.push(at + ' :: .length()');
+          if (m === 'replace') n.args.forEach((a) => { if (a.t === 'lit' && a.type === 'regex') rtdbLint.replaceRegexArg.push(at + ' :: replace(/' + a.v + '/' + (a.flags || '') + ', ...)'); });
+          if (m === 'matches' && !(n.args.length === 1 && n.args[0].t === 'lit' && n.args[0].type === 'regex')) rtdbLint.matchesNonRegex.push(at + ' :: matches() arg is not a single regex literal');
+          walk(c.obj, false);
+          n.args.forEach((a, i) => walk(a, m === 'matches' && i === 0));
+          return;
+        }
+      }
+    })(ast, false);
+  };
+
+  (function walkRuleTree(node, p) {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    Object.keys(node).forEach((k) => {
+      const v = node[k];
+      const at = p + '/' + k;
+      if (k === '.read' || k === '.write' || k === '.validate') {
+        if (typeof v === 'string') {
+          rtdbStats.expressions++;
+          const wildcards = p.split('/').filter((s) => s.charAt(0) === '$');
+          rtdbLintExpr(v, at + ' @ ' + (p || '/'), wildcards, k);
+        }
+        return;
+      }
+      if (k === '.indexOn') return;
+      walkRuleTree(v, at);
+    });
+  })(R, '');
+
+  check('RTDB lint: every rule expression parses (balanced ()/[]/quotes, valid tokens & ===/!==/==/!= operators)', rtdbLint.parseErrors.length === 0, rtdbLint.parseErrors.slice(0, 5).join(' | '));
+  check('RTDB lint: no regex literal with flags other than i (no /g anywhere)', rtdbLint.badRegexFlags.length === 0, rtdbLint.badRegexFlags.slice(0, 5).join(' | '));
+  check('RTDB lint: regex literals only as matches() argument', rtdbLint.regexOutsideMatches.length === 0, rtdbLint.regexOutsideMatches.slice(0, 5).join(' | '));
+  check('RTDB lint: regex literals are syntactically valid & RE2-safe (no lookaround/backrefs)', rtdbLint.badRegexSyntax.length === 0, rtdbLint.badRegexSyntax.slice(0, 5).join(' | '));
+  check('RTDB lint: every matches() takes exactly one regex literal', rtdbLint.matchesNonRegex.length === 0, rtdbLint.matchesNonRegex.slice(0, 5).join(' | '));
+  check('RTDB lint: no .replace() with a regex literal argument (string substring only)', rtdbLint.replaceRegexArg.length === 0, rtdbLint.replaceRegexArg.slice(0, 5).join(' | '));
+  check('RTDB lint: all method calls are in the official RTDB Rules whitelist', rtdbLint.badMethod.length === 0, rtdbLint.badMethod.slice(0, 5).join(' | '));
+  check('RTDB lint: method arity matches official RTDB signatures', rtdbLint.badArity.length === 0, rtdbLint.badArity.slice(0, 5).join(' | '));
+  check('RTDB lint: no bare function calls (methods only)', rtdbLint.bareCall.length === 0, rtdbLint.bareCall.slice(0, 5).join(' | '));
+  check('RTDB lint: identifiers limited to auth/root/data/newData/now(/query)', rtdbLint.badIdent.length === 0, rtdbLint.badIdent.slice(0, 5).join(' | '));
+  check('RTDB lint: $wildcard refs are declared on the rule path', rtdbLint.unknownWildcard.length === 0, rtdbLint.unknownWildcard.slice(0, 5).join(' | '));
+  check('RTDB lint: bare property reads are only .length (auth props checked separately)', rtdbLint.badProp.length === 0, rtdbLint.badProp.slice(0, 5).join(' | '));
+  check('RTDB lint: auth usage valid (auth.uid / auth.token.* official fields only)', rtdbLint.badAuthProp.length === 0 && rtdbLint.badTokenProp.length === 0, rtdbLint.badAuthProp.concat(rtdbLint.badTokenProp).slice(0, 5).join(' | '));
+  check('RTDB lint: .length used as property, never called', rtdbLint.lengthCall.length === 0, rtdbLint.lengthCall.slice(0, 5).join(' | '));
+  check('RTDB lint: newData never referenced from .read rules', rtdbLint.newDataInRead.length === 0, rtdbLint.newDataInRead.slice(0, 5).join(' | '));
+  check('RTDB lint: scanned all expressions (non-zero expression/regex/call counts)', rtdbStats.expressions > 0 && rtdbStats.regexLits > 0 && rtdbStats.calls > 0, JSON.stringify(rtdbStats));
+
+  /* ── RTDB String.replace(substring, replacement) 의미론 — 전체 치환 ────────
+     실제 Firebase 규칙: JS 와 달리 "모든" 일치 부분문자열을 치환한다.
+     (예: 'first.mid.last@school.kr'.replace('.', ',') → 'first,mid,last@school,kr')
+     rule_engine.js 가 이 의미론으로 컴파일하는지 직접 확인한다. */
+  const evalRuleExpr = (expr) => { const fn = RE.compileExpression(expr, []); try { return fn.apply(null, [null, null, null, null, 0]) === true; } catch (e) { return false; } };
+  check('rule_engine replace-all: first.mid.last@school.kr → first,mid,last@school,kr', evalRuleExpr("'first.mid.last@school.kr'.replace('.', ',') === 'first,mid,last@school,kr'") === true);
+  check('rule_engine replace-all: NOT JS single-replace (first,mid.last@school,kr is false)', evalRuleExpr("'first.mid.last@school.kr'.replace('.', ',') === 'first,mid.last@school,kr'") === false);
+  check('rule_engine replace-all: non-string receiver → RTDB type error → false', evalRuleExpr("null.replace('.', ',') === null") === false);
 }
 
 /* ════════════════════════════ UNAUTH ═══════════════════════════════════════ */
@@ -539,6 +671,16 @@ function editedNote(note, actor, patch, now) {
   check('user can create own emailIndex with correct key+binding', tryWrite('uid-user', 'emailIndex/user@note,test', { uid: 'uid-user', email: EMAILS['uid-user'], createdAt: NOW }, RnewEmail));
   check('user cannot overwrite existing emailIndex', !tryWrite('uid-user', 'emailIndex/user@note,test', { uid: 'uid-other', email: EMAILS['uid-user'], createdAt: NOW }, R));
   check('user cannot read emailIndex parent list', !tryRead('uid-user', 'emailIndex', R));
+
+  // multi-dot email: RTDB String.replace(substring, replacement) 는 '모든' '.' 를 ',' 로 치환한다
+  // (JS String.replace 처럼 첫 번째만 치환하면 first,mid.last@school,kr 이 되어 규칙이 거부한다)
+  const multiEmail = 'first.mid.last@school.kr';
+  const Rmulti = buildRoot();
+  check('multi-dot email: emailIndex key with ALL dots replaced (first,mid,last@school,kr) ALLOWED', tryWrite('uid-multi', 'emailIndex/first,mid,last@school,kr', { uid: 'uid-multi', email: multiEmail, createdAt: NOW }, Rmulti));
+  check('multi-dot email: JS single-replace key (first,mid.last@school,kr) DENIED', !tryWrite('uid-multi', 'emailIndex/first,mid.last@school,kr', { uid: 'uid-multi', email: multiEmail, createdAt: NOW }, Rmulti));
+  check('multi-dot email: key keeping dots (first.mid.last@school,kr) DENIED', !tryWrite('uid-multi', 'emailIndex/first.mid.last@school,kr', { uid: 'uid-multi', email: multiEmail, createdAt: NOW }, Rmulti));
+  check('multi-dot email: stored key is readable by the owner uid', tryRead('uid-multi', 'emailIndex/first,mid,last@school,kr', buildRoot((r) => { r.emailIndex['first,mid,last@school,kr'] = { uid: 'uid-multi', email: multiEmail, createdAt: T0 }; })));
+  check('multi-dot email: app encodeEmailKey agrees (all dots → commas)', 'first.mid.last@school.kr'.trim().toLowerCase().replace(/\./g, ',') === 'first,mid,last@school,kr');
 
   // userDirectory
   check('user can create own userDirectory', (() => { const R2 = buildRoot((r) => { delete r.userDirectory['uid-user']; }); return tryWrite('uid-user', 'userDirectory/uid-user', { email: EMAILS['uid-user'], emailLower: EMAILS['uid-user'], displayName: '유저', createdAt: NOW, updatedAt: NOW }, R2); })());

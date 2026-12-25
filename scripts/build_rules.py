@@ -328,7 +328,10 @@ emailIndex = {
             "&& newData.child('uid').isString() && newData.child('uid').val().length <= 64 "
             "&& (newData.child('email').isString() && newData.child('email').val().length <= 160 && newData.child('email').val().matches(/" + EMAIL_RE + "/)) "
             "&& newData.child('createdAt').isNumber() && newData.child('createdAt').val() === now "
-            "&& newData.child('email').val().toLowerCase().replace(/\./g, ',') === $emailKey"
+            # RTDB 규칙의 String.replace(substring, replacement) 는 "모든" 일치 항목을 치환한다
+            # (JS String.replace 와 달리 첫 번째만 바꾸지 않음) → 플래그 없는 일반 문자열 인자만 사용.
+            # 정규식 플래그는 i 만 허용되므로 /g 는 컴파일 오류("regular expressions do not support flags other than i").
+            "&& newData.child('email').val().toLowerCase().replace('.', ',') === $emailKey"
         ),
         **lit(["uid", "email", "createdAt"]),
         "$other": {".validate": False},
