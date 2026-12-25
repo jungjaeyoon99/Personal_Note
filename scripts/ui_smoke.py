@@ -365,6 +365,30 @@ def wait_toast(page, substring, timeout=8000):
     page.wait_for_function("(s) => Array.from(document.querySelectorAll('.toast')).some(t => t.textContent.includes(s))", arg=substring, timeout=timeout)
 
 
+ADMIN_GROUPS = {
+    "overview": "overview",
+    "notes": "notes", "sessions": "notes",
+    "shareApprovals": "share", "shares": "share", "publicLinks": "share",
+    "users": "users", "limitRequests": "users", "accounts": "users", "perms": "users",
+    "uidMod": "mod", "ipMod": "mod",
+    "access": "logs", "logs": "logs", "settings": "logs",
+}
+
+
+def admin_tab(page, tab, wait=True):
+    """2단 중첩 탭: Level 1 그룹 pill → Level 2 하위 탭을 차례로 클릭한다.
+    현황(overview) 같은 단일 탭 그룹은 Level 2 행이 숨겨지므로 그룹 클릭만으로 전환된다."""
+    gid = ADMIN_GROUPS[tab]
+    grp = page.locator(f'.admin-group-tab[data-group="{gid}"]')
+    if "active" not in (grp.get_attribute("class") or ""):
+        grp.click()
+    sub = page.locator(f'.admin-tab[data-tab="{tab}"]')
+    if sub.is_visible():
+        sub.click()
+    if wait:
+        page.wait_for_selector(f"#tab-{tab}:not([hidden])")
+
+
 def shot(page, name, full=True):
     """스크린샷: 스티키 헤더/탭바·토스트가 전체 페이지 캡처에서 겹쳐 보이지 않도록 잠시 정적 배치."""
     path = os.path.join(DOWNLOADS, name)
@@ -774,9 +798,11 @@ def main():
             pa = new_page(ctx, uid="uid-admin", errs=errs_admin, url=base + "admin/")
             pa.wait_for_selector("#adminMain:not([hidden])")
             tabs = pa.locator(".admin-tab").count()
-            C.check("admin panel loads with grouped 15 tabs", tabs == 15, str(tabs))
-            groups = pa.locator(".admin-group-label").all_inner_texts()
-            C.check("tab groups visible (현황/노트/공유/사용자/제재/기록 · 설정)", all(g in groups for g in ["현황", "노트", "공유", "사용자", "제재", "기록 · 설정"]), str(groups))
+            C.check("admin panel loads with 15 sub-tabs in DOM", tabs == 15, str(tabs))
+            group_tabs = pa.locator(".admin-group-tab").all_inner_texts()
+            C.check("level 1 group tabs: 6 pills (현황/노트/공유/사용자/제재/기록 · 설정)", len(group_tabs) == 6 and all(g in " ".join(group_tabs) for g in ["현황", "노트", "공유", "사용자", "제재", "기록 · 설정"]), str(group_tabs))
+            C.check("level 2 row hidden on single-tab group (현황 → 개요)", pa.locator("#adminSubtabbar").is_hidden())
+            C.check("overview group active + aria-selected + panel shown", pa.locator('.admin-group-tab[data-group="overview"]').get_attribute("aria-selected") == "true" and "active" in pa.locator('.admin-group-tab[data-group="overview"]').get_attribute("class") and pa.locator("#tab-overview").is_visible())
             pa.wait_for_function("document.getElementById('stUsers').textContent !== '0'")
             C.check("overview stats loaded (users/notes/revisions)", int(pa.locator("#stUsers").inner_text()) >= 8 and int(pa.locator("#stNotesActive").inner_text()) >= 5 and int(pa.locator("#stRevisions").inner_text()) >= 6)
             C.check("overview: active realtime sessions 0", pa.locator("#stRtActive").inner_text() == "0")
@@ -785,9 +811,49 @@ def main():
             al_admin = list((mock_get(pa, "accessLogs") or {}).values())
             C.check("admin panel open logged (accessLogs admin.open)", any(l.get("event") == "admin.open" for l in al_admin))
 
+            # ── 2단 중첩 탭: Level 1 그룹 → Level 2 하위 탭, 기억, 배지 롤업, switchTab()/딥링크 ──
+            def visible_subtabs():
+                return pa.evaluate("Array.from(document.querySelectorAll('.admin-tab')).filter(b => !b.hidden && b.offsetParent !== null).map(b => b.dataset.tab)")
+
+            pa.click('.admin-group-tab[data-group="share"]')
+            pa.wait_for_selector("#tab-shareApprovals:not([hidden])")
+            C.check("level 1 공유 클릭 → level 2 행 표시 + 공유 하위 3탭만 노출", pa.locator("#adminSubtabbar").is_visible() and visible_subtabs() == ["shareApprovals", "shares", "publicLinks"], str(visible_subtabs()))
+            C.check("그룹 공유 active/aria-selected + 첫 하위 탭(shareApprovals) active/aria-selected", pa.locator('.admin-group-tab[data-group="share"]').get_attribute("aria-selected") == "true" and pa.locator('.admin-tab[data-tab="shareApprovals"]').get_attribute("aria-selected") == "true" and "active" in pa.locator('.admin-tab[data-tab="shareApprovals"]').get_attribute("class"))
+            pa.click('.admin-tab[data-tab="shares"]')
+            pa.wait_for_selector("#tab-shares:not([hidden])")
+            C.check("level 2 shares 클릭 → 패널 전환 + 그룹 공유 유지 + aria-selected 이동", pa.locator("#tab-shares").is_visible() and pa.locator("#tab-shareApprovals").is_hidden() and pa.locator('.admin-group-tab[data-group="share"]').get_attribute("aria-selected") == "true" and pa.locator('.admin-tab[data-tab="shares"]').get_attribute("aria-selected") == "true" and pa.locator('.admin-tab[data-tab="shareApprovals"]').get_attribute("aria-selected") == "false")
+            pa.click('.admin-group-tab[data-group="notes"]')
+            pa.wait_for_selector("#tab-notes:not([hidden])")
+            C.check("그룹 노트 → 첫 하위 탭 notes + 하위 탭 [notes, sessions]", visible_subtabs() == ["notes", "sessions"] and pa.locator('.admin-tab[data-tab="notes"]').get_attribute("aria-selected") == "true")
+            pa.click('.admin-tab[data-tab="sessions"]')
+            pa.wait_for_selector("#tab-sessions:not([hidden])")
+            pa.click('.admin-group-tab[data-group="share"]')
+            pa.wait_for_selector("#tab-shares:not([hidden])")
+            C.check("그룹 재전환 시 마지막 하위 탭 기억 (공유 → shares)", pa.locator("#tab-shares").is_visible() and pa.locator('.admin-tab[data-tab="shares"]').get_attribute("aria-selected") == "true")
+            pa.click('.admin-group-tab[data-group="mod"]')
+            pa.wait_for_selector("#tab-uidMod:not([hidden])")
+            C.check("그룹 제재 → 하위 탭 [uidMod, ipMod]", visible_subtabs() == ["uidMod", "ipMod"])
+            pa.evaluate("switchTab('publicLinks')")
+            pa.wait_for_selector("#tab-publicLinks:not([hidden])")
+            C.check("switchTab('publicLinks') → 그룹 공유 + 하위 탭 publicLinks + 패널이 함께 갱신", pa.locator('.admin-group-tab[data-group="share"]').get_attribute("aria-selected") == "true" and pa.locator('.admin-tab[data-tab="publicLinks"]').get_attribute("aria-selected") == "true" and pa.locator("#tab-publicLinks").is_visible() and visible_subtabs() == ["shareApprovals", "shares", "publicLinks"])
+            pa.evaluate("switchTab('sessions')")
+            pa.wait_for_selector("#tab-sessions:not([hidden])")
+            C.check("switchTab('sessions') → 그룹 노트 + 하위 탭 sessions 활성", pa.locator('.admin-group-tab[data-group="notes"]').get_attribute("aria-selected") == "true" and pa.locator('.admin-tab[data-tab="sessions"]').get_attribute("aria-selected") == "true" and pa.locator("#tab-sessions").is_visible())
+            pa.click('.admin-group-tab[data-group="overview"]')
+            pa.wait_for_selector("#tab-overview:not([hidden])")
+            C.check("그룹 현황(단일 탭) → level 2 행 다시 숨김 + overview 패널", pa.locator("#adminSubtabbar").is_hidden() and pa.locator("#tab-overview").is_visible())
+            pa.wait_for_function("document.getElementById('groupCountShare').textContent !== '0'")
+            C.check("level 1 배지 롤업: 공유=승인대기, 사용자=한도요청+가입대기, 노트=활성세션", pa.locator("#groupCountShare").inner_text() == pa.locator("#tabApprovalsCount").inner_text() and int(pa.locator("#groupCountShare").inner_text()) >= 2 and pa.locator("#groupCountNotes").inner_text() == pa.locator("#tabSessionsCount").inner_text() and int(pa.locator("#groupCountUsers").inner_text()) == int(pa.locator("#tabLimitReqCount").inner_text()) + int(pa.locator("#tabUsersPendingCount").inner_text()) and int(pa.locator("#tabUsersPendingCount").inner_text()) >= 2, pa.evaluate("({notes:groupCountNotes.textContent, share:groupCountShare.textContent, users:groupCountUsers.textContent, limit:tabLimitReqCount.textContent, pend:tabUsersPendingCount.textContent, appr:tabApprovalsCount.textContent})"))
+            C.check("그룹 배지 > 0 이면 has-count 강조 클래스", "has-count" in (pa.locator("#groupCountShare").get_attribute("class") or "") and "has-count" in (pa.locator("#groupCountUsers").get_attribute("class") or ""))
+            p_deep = new_page(ctx, uid="uid-admin", errs=errs_admin, url=base + "admin/#tab=perms")
+            p_deep.wait_for_selector("#adminMain:not([hidden])")
+            p_deep.wait_for_selector("#tab-perms:not([hidden])")
+            C.check("딥링크 /admin/#tab=perms → 사용자 그룹 + 권한 관리 하위 탭 활성", p_deep.locator('.admin-group-tab[data-group="users"]').get_attribute("aria-selected") == "true" and p_deep.locator('.admin-tab[data-tab="perms"]').get_attribute("aria-selected") == "true" and p_deep.locator("#adminSubtabbar").is_visible())
+            p_deep.close()
+            admin_tab(pa, "overview")
+
             # ── 회원 · 가입 승인 ──
-            pa.click('.admin-tab[data-tab="users"]')
-            pa.wait_for_selector("#tab-users:not([hidden])")
+            admin_tab(pa, "users")
             C.check("pending signup queue shows pend + newbie", pa.locator("#pendingQueue .approval-card").count() >= 2)
             pa.click('[data-approve-user="uid-pend"]')
             pa.wait_for_function("window.__mockGet('users/uid-pend').status === 'approved'")
@@ -821,8 +887,7 @@ def main():
             no_denied(pa, "users tab")
 
             # ── 권한 관리 + 재인증 ──
-            pa.click('.admin-tab[data-tab="perms"]')
-            pa.wait_for_selector("#tab-perms:not([hidden])")
+            admin_tab(pa, "perms")
             C.check("perm matrix: admin checkboxes all checked & disabled", pa.locator('.perm-chk[data-role="admin"]:disabled:checked').count() == 10)
             C.check("perm matrix: user ops perms (approveSignup 등) disabled", pa.locator('.perm-chk[data-role="user"][data-perm="approveSignup"]').is_disabled())
             pa.check('.perm-chk[data-role="subadmin"][data-perm="approveSignup"]')
@@ -853,8 +918,7 @@ def main():
             no_denied(pa, "perms tab")
 
             # ── 전체 노트: 검색·상세·관리자 편집·잠금·삭제/복구·기록 타임라인 ──
-            pa.click('.admin-tab[data-tab="notes"]')
-            pa.wait_for_selector("#tab-notes:not([hidden])")
+            admin_tab(pa, "notes")
             pa.wait_for_selector('[data-sel-note="n-user1"]')
             pa.fill("#notesSearch", "user@note.test")
             pa.wait_for_timeout(150)
@@ -914,8 +978,7 @@ def main():
             no_denied(pa, "notes detail")
 
             # ── 공유 승인 대기: 승인/거절/권한조정 ──
-            pa.click('.admin-tab[data-tab="shareApprovals"]')
-            pa.wait_for_selector("#tab-shareApprovals:not([hidden])")
+            admin_tab(pa, "shareApprovals")
             pa.wait_for_selector('[data-approve-share="n-user1|uid-other"]')
             C.check("shareApprovalQueue shows pending_admin invite", pa.locator("#shareApprovalQueue .approval-card").count() >= 2)
             # other 요청: 편집 off realtime on 조정 후 승인
@@ -974,7 +1037,7 @@ def main():
             C.check("owner perm change (autoApproveShareChanges OFF) → pendingPerms queued, live perms unchanged", sr["pendingPerms"]["delete"] is True and sr["pendingPerms"]["edit"] is False and sr["perms"]["edit"] is True and sr["changeRequestedBy"] == "uid-user")
             C.check("owner direct perms write blocked when toggle OFF", (lambda r: r == "PERMISSION_DENIED")(pu.evaluate("""async () => { try { const ref = firebase.database().ref('noteShares/n-user1/uid-other'); const s = await ref.once('value'); const v = s.val(); v.perms = {view:true, edit:false, realtime:false, delete:true}; v.updatedAt = firebase.database.ServerValue.TIMESTAMP; await ref.set(v); return 'ALLOW'; } catch(e){ return (e&&e.code)||('ERR:'+e.message); } }""")))
             clear_denied(pu)
-            pa.click('.admin-tab[data-tab="shareApprovals"]')
+            admin_tab(pa, "shareApprovals", wait=False)
             pa.wait_for_selector('[data-approve-change="n-user1|uid-other"]')
             C.check("permChangeQueue shows 권한 변경 요청 card", "권한" in pa.locator("#permChangeQueue").inner_text())
             pa.click('[data-approve-change="n-user1|uid-other"]')
@@ -1012,8 +1075,7 @@ def main():
             no_denied(pu, "share revoke")
 
             # ── 강제 공유 / 강제 해제 / 강제 공유 노트 개설 ──
-            pa.click('.admin-tab[data-tab="shares"]')
-            pa.wait_for_selector("#tab-shares:not([hidden])")
+            admin_tab(pa, "shares")
             pa.select_option("#fsNote", "n-user1")
             pa.fill("#fsTarget", "mate@note.test")
             pa.check("#fsPermEdit")
@@ -1065,7 +1127,7 @@ def main():
             no_denied(pu, "force-open collaborator")
 
             # ── 소유권 이전 (유지 / 제거) ──
-            pa.click('.admin-tab[data-tab="notes"]')
+            admin_tab(pa, "notes", wait=False)
             pa.wait_for_selector('[data-sel-note="' + fo_id + '"]')
             pa.click('[data-sel-note="' + fo_id + '"]')
             pa.wait_for_selector("#dBody:not([hidden])")
@@ -1098,8 +1160,7 @@ def main():
 
             # ── 외부 공개 링크 (게스트) ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="publicLinks"]')
-            pa.wait_for_selector("#tab-publicLinks:not([hidden])")
+            admin_tab(pa, "publicLinks")
             pa.select_option("#plNote", "n-user1")
             pa.fill("#plSlug", "class-note-2026")
             pa.check("#plPermEdit")
@@ -1148,8 +1209,7 @@ def main():
             pg.fill("#svEditTitle", "게스트 실시간 제목")
             pg.wait_for_function("(window.__mockGet('realtimeDrafts/n-user1')||{}).live && window.__mockGet('realtimeDrafts/n-user1').live.title === '게스트 실시간 제목'", timeout=6000)
             C.check("guest realtime draft active with guest participant", mock_get(pg, "realtimeDrafts/n-user1")["active"] is True and any(p.get("role") == "guest" for p in mock_get(pg, "realtimeDrafts/n-user1")["participants"].values()))
-            pa.click('.admin-tab[data-tab="sessions"]')
-            pa.wait_for_selector("#tab-sessions:not([hidden])")
+            admin_tab(pa, "sessions")
             pa.wait_for_selector('[data-session="n-user1"]')
             C.check("admin sessions tab shows guest session with 게스트 participant badge", "게스트" in pa.locator('[data-session="n-user1"]').inner_text())
             shot(pa, "note-preview-admin-sessions.png", full=True)
@@ -1181,7 +1241,7 @@ def main():
             mock_update(pa, "publicLinks/class-note-2026", {**mock_get(pa, "publicLinks/class-note-2026"), "expiresAt": 0})
             pa.wait_for_timeout(200)
             # revoke via UI
-            pa.click('.admin-tab[data-tab="publicLinks"]')
+            admin_tab(pa, "publicLinks", wait=False)
             pa.wait_for_selector('[data-pl-revoke="class-note-2026"]')
             pa.click('[data-pl-revoke="class-note-2026"]')
             pa.wait_for_function("window.__mockGet('publicLinks/class-note-2026').active === false && window.__mockGet('publicLinks/class-note-2026').deleted === true")
@@ -1196,8 +1256,7 @@ def main():
 
             # ── 실시간 세션: 관찰 · 직접 참여(공동 편집) · 저장 후 중지 · 저장 없이 중지 ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="sessions"]')
-            pa.wait_for_selector("#tab-sessions:not([hidden])")
+            admin_tab(pa, "sessions")
             # user collaborator starts realtime on n-rt1 (owner mate, user has edit+realtime+delete)
             pu.click('.tab-glass[data-wstab="shared"]')
             pu.wait_for_selector('[data-note="n-rt1"]')
@@ -1251,7 +1310,7 @@ def main():
             pu.wait_for_selector("#rtToolbar:not([hidden])")
             pu.fill("#editTitle", "저장후중지 제목")
             pu.wait_for_function("(window.__mockGet('realtimeDrafts/n-rt1')||{}).live && window.__mockGet('realtimeDrafts/n-rt1').live.title === '저장후중지 제목'", timeout=6000)
-            pa.click('.admin-tab[data-tab="sessions"]')
+            admin_tab(pa, "sessions", wait=False)
             pa.wait_for_selector('[data-stop-session="n-rt1"]')
             pa.click('[data-stop-session="n-rt1"]')
             pa.wait_for_selector("#btnStopSave")
@@ -1286,7 +1345,7 @@ def main():
             pu.wait_for_selector("#rtToolbar:not([hidden])")
             pu.fill("#editTitle", "버려질 제목")
             pu.wait_for_function("(window.__mockGet('realtimeDrafts/n-rt1')||{}).live && window.__mockGet('realtimeDrafts/n-rt1').live.title === '버려질 제목'", timeout=6000)
-            pa.click('.admin-tab[data-tab="sessions"]')
+            admin_tab(pa, "sessions", wait=False)
             pa.wait_for_selector('[data-stop-session="n-rt1"]')
             pa.click('[data-stop-session="n-rt1"]')
             pa.wait_for_selector("#btnStopDiscard")
@@ -1302,8 +1361,7 @@ def main():
 
             # ── 실시간 쿼터(일별 한도) 차단 & sessionMinutes 만료 자동 저장 종료 ──
             # user daily limit override 1 (now used already 2+ times) → blocked
-            pa.click('.admin-tab[data-tab="accounts"]')
-            pa.wait_for_selector("#tab-accounts:not([hidden])")
+            admin_tab(pa, "accounts")
             pa.wait_for_selector('[data-acc-edit-limit="uid-user"]')
             pa.click('[data-acc-edit-memo="uid-user"]')
             pa.wait_for_selector("#emForm")
@@ -1424,8 +1482,7 @@ def main():
 
             # ── 한도 상향 요청 승인 (커스텀 한도 6) → user cap 증가 & 새 노트 생성 ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="limitRequests"]')
-            pa.wait_for_selector("#tab-limitRequests:not([hidden])")
+            admin_tab(pa, "limitRequests")
             pa.wait_for_selector('[data-limit-approve]')
             rid = pa.locator('[data-limit-approve]').first.get_attribute("data-limit-approve")
             pa.fill('.lr-approve-input[data-limit-input="' + rid + '"]', "6")
@@ -1447,8 +1504,7 @@ def main():
 
             # ── UID 제재: 타임아웃/차단/해제 + 실시간 오버레이 + anti-lockout ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="uidMod"]')
-            pa.wait_for_selector("#tab-uidMod:not([hidden])")
+            admin_tab(pa, "uidMod")
             # uid-mate timeout via form
             pa.fill("#modUidTarget", "uid-mate")
             pa.select_option("#modKind", "timeout")
@@ -1494,8 +1550,7 @@ def main():
 
             # ── IP 제재: 차단/타임아웃/해제 + 클라이언트 차단 화면 + fail-open ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="ipMod"]')
-            pa.wait_for_selector("#tab-ipMod:not([hidden])")
+            admin_tab(pa, "ipMod")
             pa.fill("#ipAddr", "203.0.113.7")
             pa.select_option("#ipKind", "ban")
             pa.select_option("#ipPreset", "0")
@@ -1514,7 +1569,7 @@ def main():
             pa.wait_for_selector("#adminMain:not([hidden])")
             C.check("admin bypasses IP lockout (can still administer)", pa.locator("#modOverlay").is_hidden())
             # IP timeout active vs expired
-            pa.click('.admin-tab[data-tab="ipMod"]')
+            admin_tab(pa, "ipMod", wait=False)
             pa.wait_for_selector('[data-ip-release="ip4_203_0_113_7"]')
             pa.click('[data-ip-release="ip4_203_0_113_7"]')
             pa.wait_for_function("window.__mockGet('ipBans/ip4_203_0_113_7').deleted === true && window.__mockGet('ipBans/ip4_203_0_113_7').banned === false")
@@ -1546,8 +1601,7 @@ def main():
 
             # ── 시스템 설정: maxNotes / realtimeLimits / autoApprove / maintenance ──
             C.set_group("admin")
-            pa.click('.admin-tab[data-tab="settings"]')
-            pa.wait_for_selector("#tab-settings:not([hidden])")
+            admin_tab(pa, "settings")
             pa.fill("#setMaxNotes", "4")
             pa.click("#btnSaveMaxNotes")
             pa.wait_for_function("window.__mockGet('settings/maxNotesPerUser') === 4")
@@ -1582,8 +1636,7 @@ def main():
             no_denied(pa, "settings tab")
 
             # ── 접속 기록 / 운영 로그 탭 ──
-            pa.click('.admin-tab[data-tab="access"]')
-            pa.wait_for_selector("#tab-access:not([hidden])")
+            admin_tab(pa, "access")
             pa.wait_for_selector("#accessTbody tr")
             acc_text = pa.locator("#accessTbody").inner_text()
             C.check("access logs tab lists login/signup/admin.open events", "로그인" in acc_text and "관리자 패널 열기" in acc_text)
@@ -1594,8 +1647,7 @@ def main():
             pa.select_option("#accessEvent", "auth.signup")
             pa.wait_for_timeout(150)
             C.check("access log event filter (회원가입) works", all("회원가입" in t for t in pa.locator("#accessTbody tr").all_inner_texts()))
-            pa.click('.admin-tab[data-tab="logs"]')
-            pa.wait_for_selector("#tab-logs:not([hidden])")
+            admin_tab(pa, "logs")
             pa.wait_for_selector("#logsTbody tr")
             logs_text = pa.locator("#logsTbody").inner_text()
             C.check("adminLogs tab lists governance events (공유 승인/강제 공유/권한/제재/한도)", all(k in logs_text for k in ["공유 요청 승인", "강제 공유", "권한 관리 변경", "UID 차단", "노트 한도 상향 승인"]))
@@ -1604,11 +1656,13 @@ def main():
             pa.fill("#logSearch", "소유권")
             pa.wait_for_timeout(150)
             C.check("admin log search filters (소유권 이전)", pa.locator("#logsTbody tr").count() >= 2 and all("소유권" in t for t in pa.locator("#logsTbody tr").all_inner_texts()))
+            # 2단 중첩 탭 바 전체 스크린샷: 사용자 → 전체 계정 표 (Level 1 그룹 pill + Level 2 하위 탭이 함께 보임)
+            admin_tab(pa, "accounts")
+            pa.wait_for_timeout(180)
             shot(pa, "note-preview-admin-tabs.png", full=True)
 
             # ── overview final check ──
-            pa.click('.admin-tab[data-tab="overview"]')
-            pa.wait_for_selector("#tab-overview:not([hidden])")
+            admin_tab(pa, "overview")
             C.check("overview final: active realtime sessions 0", pa.locator("#stRtActive").inner_text() == "0")
             no_denied(pa, "admin final")
 

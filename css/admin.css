@@ -1,10 +1,19 @@
 /* Personal Note — css/admin.css (관리자 패널) */
 .admin-main { width: min(1320px, calc(100% - 32px)); padding-top: 26px; }
 .admin-crumb { margin-left: 4px; padding: 3px 9px; border-radius: 999px; background: #eef0ff; color: #4338ca; font-size: 11px; font-weight: 800; letter-spacing: 0; }
-.admin-tabbar { display: flex; flex-wrap: wrap; gap: 14px 18px; padding: 14px 16px; margin-bottom: 16px; border: 1px solid rgba(226, 231, 239, .95); border-radius: 22px; background: rgba(255, 255, 255, .72); box-shadow: var(--shadow); backdrop-filter: blur(14px) saturate(150%); position: sticky; top: 78px; z-index: 20; }
-.admin-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 10px 4px 6px; border-left: 2px solid #e5e9f3; }
-.admin-group:first-child { border-left: 0; padding-left: 0; }
-.admin-group-label { font-size: 10px; font-weight: 850; letter-spacing: .08em; color: #8a93a3; margin-right: 2px; }
+/* 2단 중첩 탭 바: Level 1 그룹 탭(한 줄·모바일 가로 스크롤) → Level 2 하위 탭 */
+.admin-tabbar { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; margin-bottom: 16px; border: 1px solid rgba(226, 231, 239, .95); border-radius: 22px; background: rgba(255, 255, 255, .72); box-shadow: var(--shadow); backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%); position: sticky; top: 78px; z-index: 20; }
+.admin-groupbar { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: auto; padding: 2px 2px 4px; scrollbar-width: none; -ms-overflow-style: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; }
+.admin-groupbar::-webkit-scrollbar { display: none; }
+.admin-group-tab { flex: 0 0 auto; min-height: 38px; padding: 0 15px; font-size: 13px; font-weight: 800; scroll-snap-align: start; }
+.admin-group-tab.active { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 10px 22px rgba(79, 70, 229, .34); }
+.admin-subtabbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid #e7ebf4; animation: subTabsIn .16s ease-out; }
+.admin-subtabbar[hidden] { display: none; }
+.admin-subtabbar .admin-tab { min-height: 33px; padding: 0 12px; font-size: 12px; }
+.admin-subtabbar .admin-tab.active { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 6px 16px rgba(79, 70, 229, .28); }
+@keyframes subTabsIn { from { opacity: .4; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+.count-pill.has-count { background: #e0e3ff; color: #4338ca; font-weight: 800; }
+.tab-glass.active .count-pill.has-count { background: rgba(255, 255, 255, .26); color: #fff; }
 .admin-panel { animation: fadeIn .16s ease-out; }
 @keyframes fadeIn { from { opacity: .4; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 
@@ -97,9 +106,13 @@ table.accounts-table tr.selected td { background: #f0f1ff; }
   .notes-admin-grid { grid-template-columns: 1fr; }
   .two-col { grid-template-columns: 1fr; }
   .four-col { grid-template-columns: 1fr 1fr; }
-  .admin-tabbar { position: static; gap: 8px 12px; }
+  .admin-tabbar { position: static; gap: 8px; }
 }
 @media (max-width: 620px) {
   .two-col-tight { grid-template-columns: 1fr; }
-  .admin-group { border-left: 0; padding: 2px 0; }
+  .admin-tabbar { padding: 10px; border-radius: 18px; }
+  .admin-group-tab { min-height: 36px; padding: 0 13px; font-size: 12.5px; }
+  .admin-subtabbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none; -webkit-overflow-scrolling: touch; }
+  .admin-subtabbar::-webkit-scrollbar { display: none; }
+  .admin-subtabbar .admin-tab { flex: 0 0 auto; }
 }

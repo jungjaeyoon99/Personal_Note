@@ -294,9 +294,6 @@
             "$other": {
               ".validate": false
             }
-          },
-          "$other": {
-            ".validate": false
           }
         },
         "revNumber": {},
@@ -319,9 +316,6 @@
             "$other": {
               ".validate": false
             }
-          },
-          "$other": {
-            ".validate": false
           }
         },
         "deletedAt": {},
@@ -380,9 +374,6 @@
               "$other": {
                 ".validate": false
               }
-            },
-            "$other": {
-              ".validate": false
             }
           },
           "stoppedByAdmin": {},
@@ -575,9 +566,6 @@
             "$other": {
               ".validate": false
             }
-          },
-          "$other": {
-            ".validate": false
           }
         },
         "endedBy": {},

@@ -39,29 +39,33 @@
     </section>
 
     <section id="adminMain" hidden>
-      <!-- 그룹형 탭 바 -->
-      <nav class="admin-tabbar" id="adminTabbar" aria-label="관리자 메뉴">
-        <div class="admin-group"><span class="admin-group-label">현황</span>
-          <button class="tab-glass admin-tab active" data-tab="overview">📊 개요</button></div>
-        <div class="admin-group"><span class="admin-group-label">노트</span>
-          <button class="tab-glass admin-tab" data-tab="notes">📝 전체 노트</button>
-          <button class="tab-glass admin-tab" data-tab="sessions">📡 실시간 세션 <span class="count-pill" id="tabSessionsCount">0</span></button></div>
-        <div class="admin-group"><span class="admin-group-label">공유</span>
-          <button class="tab-glass admin-tab" data-tab="shareApprovals">✅ 공유 승인 대기 <span class="count-pill" id="tabApprovalsCount">0</span></button>
-          <button class="tab-glass admin-tab" data-tab="shares">🔗 공유 목록 · 강제 공유</button>
-          <button class="tab-glass admin-tab" data-tab="publicLinks">🌍 외부 공개 링크</button></div>
-        <div class="admin-group"><span class="admin-group-label">사용자</span>
-          <button class="tab-glass admin-tab" data-tab="users">👥 회원 · 가입 승인</button>
-          <button class="tab-glass admin-tab" data-tab="limitRequests">📈 한도 상향 요청 <span class="count-pill" id="tabLimitReqCount">0</span></button>
-          <button class="tab-glass admin-tab" data-tab="accounts">📊 전체 계정 표</button>
-          <button class="tab-glass admin-tab" data-tab="perms">🛡️ 권한 관리</button></div>
-        <div class="admin-group"><span class="admin-group-label">제재</span>
-          <button class="tab-glass admin-tab" data-tab="uidMod">🚫 UID 차단 · 타임아웃</button>
-          <button class="tab-glass admin-tab" data-tab="ipMod">🌐 IP 차단 · 타임아웃</button></div>
-        <div class="admin-group"><span class="admin-group-label">기록 · 설정</span>
-          <button class="tab-glass admin-tab" data-tab="access">📈 접속 기록</button>
-          <button class="tab-glass admin-tab" data-tab="logs">📋 운영 로그</button>
-          <button class="tab-glass admin-tab" data-tab="settings">⚙️ 시스템 설정</button></div>
+      <!-- 2단 중첩 탭 바: Level 1 그룹 탭 → Level 2 하위 탭 -->
+      <nav class="admin-tabbar admin-tabbar-nested" id="adminTabbar" aria-label="관리자 메뉴">
+        <div class="admin-groupbar" id="adminGroupbar" role="tablist" aria-label="관리자 메뉴 그룹">
+          <button type="button" class="tab-glass admin-group-tab active" role="tab" data-group="overview" aria-selected="true" aria-controls="tab-overview">📊 현황</button>
+          <button type="button" class="tab-glass admin-group-tab" role="tab" data-group="notes" aria-selected="false">📝 노트 <span class="count-pill" id="groupCountNotes">0</span></button>
+          <button type="button" class="tab-glass admin-group-tab" role="tab" data-group="share" aria-selected="false">🔗 공유 <span class="count-pill" id="groupCountShare">0</span></button>
+          <button type="button" class="tab-glass admin-group-tab" role="tab" data-group="users" aria-selected="false">👥 사용자 <span class="count-pill" id="groupCountUsers">0</span></button>
+          <button type="button" class="tab-glass admin-group-tab" role="tab" data-group="mod" aria-selected="false">🛡️ 제재</button>
+          <button type="button" class="tab-glass admin-group-tab" role="tab" data-group="logs" aria-selected="false">⚙️ 기록 · 설정</button>
+        </div>
+        <div class="admin-subtabbar" id="adminSubtabbar" role="tablist" aria-label="관리자 하위 메뉴" hidden>
+          <button type="button" class="tab-glass admin-tab active" role="tab" data-tab="overview" data-group="overview" aria-selected="true" aria-controls="tab-overview">📊 개요</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="notes" data-group="notes" aria-selected="false" aria-controls="tab-notes">📝 전체 노트</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="sessions" data-group="notes" aria-selected="false" aria-controls="tab-sessions">📡 실시간 세션 <span class="count-pill" id="tabSessionsCount">0</span></button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="shareApprovals" data-group="share" aria-selected="false" aria-controls="tab-shareApprovals">✅ 공유 승인 대기 <span class="count-pill" id="tabApprovalsCount">0</span></button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="shares" data-group="share" aria-selected="false" aria-controls="tab-shares">🔗 공유 목록 · 강제 공유</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="publicLinks" data-group="share" aria-selected="false" aria-controls="tab-publicLinks">🌍 외부 공개 링크</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="users" data-group="users" aria-selected="false" aria-controls="tab-users">👥 회원 · 가입 승인 <span class="count-pill" id="tabUsersPendingCount">0</span></button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="limitRequests" data-group="users" aria-selected="false" aria-controls="tab-limitRequests">📈 한도 상향 요청 <span class="count-pill" id="tabLimitReqCount">0</span></button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="accounts" data-group="users" aria-selected="false" aria-controls="tab-accounts">📊 전체 계정 표</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="perms" data-group="users" aria-selected="false" aria-controls="tab-perms">🛡️ 권한 관리</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="uidMod" data-group="mod" aria-selected="false" aria-controls="tab-uidMod">🚫 UID 차단 · 타임아웃</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="ipMod" data-group="mod" aria-selected="false" aria-controls="tab-ipMod">🌐 IP 차단 · 타임아웃</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="access" data-group="logs" aria-selected="false" aria-controls="tab-access">📈 접속 기록</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="logs" data-group="logs" aria-selected="false" aria-controls="tab-logs">📋 운영 로그</button>
+          <button type="button" class="tab-glass admin-tab" role="tab" data-tab="settings" data-group="logs" aria-selected="false" aria-controls="tab-settings">⚙️ 시스템 설정</button>
+        </div>
       </nav>
 
       <!-- 📊 개요 -->

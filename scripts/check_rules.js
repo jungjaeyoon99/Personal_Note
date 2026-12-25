@@ -201,6 +201,38 @@ setGroup('static');
   })(R, '');
   check('no !x.val() truthiness guards', badNotVal.length === 0, badNotVal.slice(0, 5).join(' | '));
 
+  // Firebase RTDB 컴파일러: 같은 노드에 $wildcard 자식이 2개 이상이면
+  // "Cannot have multiple default rules ('$sid' and '$other')" 로 배포가 거부된다.
+  const dupWildcards = [];
+  (function walk(node, p) {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    const wild = Object.keys(node).filter((k) => k.charAt(0) === '$');
+    if (wild.length > 1) dupWildcards.push((p || '/') + ' -> ' + wild.join(', '));
+    Object.keys(node).forEach((k) => walk(node[k], p + '/' + k));
+  })(R, '');
+  check('no duplicate $wildcard siblings (RTDB default-rule collision)', dupWildcards.length === 0, dupWildcards.join(' | '));
+
+  // 규칙 키 형식: '.' 키는 .read/.write/.validate/.indexOn 만, 리터럴 키에는 / # [ ] 금지,
+  // $wildcard 이름은 식별자 형식이어야 한다.
+  const badRuleKeys = [];
+  (function walk(node, p) {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    Object.keys(node).forEach((k) => {
+      const at = p + '/' + k;
+      if (k.charAt(0) === '.') {
+        if (['.read', '.write', '.validate', '.indexOn'].indexOf(k) < 0) badRuleKeys.push(at + ' (unknown dot key)');
+        else if (k !== '.indexOn' && typeof node[k] !== 'string' && typeof node[k] !== 'boolean') badRuleKeys.push(at + ' (rule value must be string/boolean)');
+      } else if (k.charAt(0) === '$') {
+        if (!/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(k)) badRuleKeys.push(at + ' (invalid wildcard name)');
+      } else if (/[/#\[\]]/.test(k)) {
+        badRuleKeys.push(at + ' (invalid key char)');
+      }
+      walk(node[k], at);
+    });
+  })(R, '');
+  check('rules keys are valid RTDB keys & wildcard names', badRuleKeys.length === 0, badRuleKeys.slice(0, 5).join(' | '));
+  check('rules source under 256 KiB RTDB ruleset limit', Buffer.byteLength(raw, 'utf8') < 256 * 1024, Buffer.byteLength(raw, 'utf8') + ' bytes');
+
   // 순서 비교(<,<=,>,>=) 가드 검사: 같은 식 안에 isNumber() 가 선행되거나 .length 비교여야 한다
   const unguarded = [];
   (function walk(node, p) {
@@ -359,6 +391,9 @@ function editedNote(note, actor, patch, now) {
   check('http link URL ALLOWED', tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { l1: lnk('l1', { url: 'http://example.com/a' }) } }), R));
   check('note with empty sections DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { sections: {} }), R));
   check('section unknown field DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { sections: { s1: sec('s1', { hack: 1 }) } }), R));
+  check('invalid section key DENIED (wildcard $sid.matches guard, no sibling $other)', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { sections: { 'bad key!': sec('bad key!') } }), R));
+  check('invalid link key DENIED (wildcard $lid.matches guard, no sibling $other)', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { 'bad key!': lnk('bad key!') } }), R));
+  check('link unknown field DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { l1: Object.assign(lnk('l1'), { hack: 1 }) } }), R));
   check('section soft delete requires now/auth.uid', tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { sections: { s1: sec('s1', { deleted: true, deletedAt: NOW, deletedBy: 'uid-user' }) } }), R) && !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { sections: { s1: sec('s1', { deleted: true, deletedAt: NOW, deletedBy: 'uid-other' }) } }), R));
   check('owner cannot write history with forged editorUid', !tryWrite('uid-user', 'noteHistory/n-u1/r4', mkHist(4, { editorUid: 'uid-admin' }), R));
 
@@ -453,6 +488,8 @@ function editedNote(note, actor, patch, now) {
   const Rowner = buildRoot();
   const draftNew = mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } });
   check('owner can start realtime draft', tryWrite('uid-user', 'realtimeDrafts/n-u1', draftNew, Rowner));
+  check('draft invalid participant key DENIED (wildcard $puid.matches guard, no sibling $other)', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { participants: { 'bad key!': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } }), Rowner));
+  check('draft participant unknown field DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW, hack: 1 } } }), Rowner));
   check('owner draft start with baseRevNumber mismatch DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { baseRevNumber: 1, baseSnapshot: mkSnap({ revNumber: 1 }) }), Rowner));
   const Rdraft = buildRoot((r) => { r.realtimeDrafts['n-u1'] = draftNew; });
   check('owner can update live during session', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { live: mkSnap({ title: '라이브 수정' }), liveUpdatedAt: NOW, liveUpdatedBy: 'uid-user' }), Rdraft));
@@ -468,6 +505,8 @@ function editedNote(note, actor, patch, now) {
     endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: NOW, participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: T0 } },
   });
   check('realtime history record ALLOWED (owner)', tryWrite('uid-user', 'noteHistory/n-u1/r4', realtimeHist, editedRoot));
+  check('history invalid participant key DENIED (wildcard $puid.matches guard, no sibling $other)', !tryWrite('uid-user', 'noteHistory/n-u1/r4', Object.assign({}, realtimeHist, { participants: { 'bad key!': { email: EMAILS['uid-user'], role: 'user', joinedAt: T0 } } }), editedRoot));
+  check('history participant unknown field DENIED', !tryWrite('uid-user', 'noteHistory/n-u1/r4', Object.assign({}, realtimeHist, { participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: T0, hack: 1 } } }), editedRoot));
   check('realtime history record with stoppedByAdmin by owner DENIED', !tryWrite('uid-user', 'noteHistory/n-u1/r4', Object.assign({}, realtimeHist, { stoppedByAdmin: true }), editedRoot));
   check('realtime history record by non-editor (uid-mate) DENIED', !tryWrite('uid-mate', 'noteHistory/n-u1/r4', Object.assign({}, realtimeHist, { editorUid: 'uid-mate', endedBy: 'uid-mate', endedByEmail: EMAILS['uid-mate'] }), editedRoot));
 

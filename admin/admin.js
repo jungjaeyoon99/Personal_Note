@@ -14,6 +14,8 @@
     uid: '', email: '', role: '', perms: null,
     d: {}, // 각 노드 데이터
     tab: 'overview',
+    group: 'overview',
+    groupLastTab: { overview: 'overview' },
     selNoteId: null,
     editNote: null,        // { noteId, content }
     histOpen: {},
@@ -28,6 +30,19 @@
     pendingTimer: null
   };
   let db, auth;
+
+  /* ── 2단 중첩 탭 구조: Level 1 그룹(6) → Level 2 하위 탭(15) ── */
+  const TAB_GROUPS = [
+    { id: 'overview', label: '현황', tabs: ['overview'] },
+    { id: 'notes', label: '노트', tabs: ['notes', 'sessions'] },
+    { id: 'share', label: '공유', tabs: ['shareApprovals', 'shares', 'publicLinks'] },
+    { id: 'users', label: '사용자', tabs: ['users', 'limitRequests', 'accounts', 'perms'] },
+    { id: 'mod', label: '제재', tabs: ['uidMod', 'ipMod'] },
+    { id: 'logs', label: '기록 · 설정', tabs: ['access', 'logs', 'settings'] },
+  ];
+  const GROUP_BY_ID = {};
+  const GROUP_OF_TAB = {};
+  TAB_GROUPS.forEach((g) => { GROUP_BY_ID[g.id] = g; g.tabs.forEach((t) => { GROUP_OF_TAB[t] = g.id; }); });
 
   function sv() { return N.SV(); }
   function isMaint() { return A.d.settings && A.d.settings.maintenanceMode === true; }
@@ -83,7 +98,7 @@
     });
     db.ref('permissions').on('value', (s) => { A.perms = s.exists() ? s.val() : null; N.ctx.perms = A.perms; scheduleRender(); }, () => {});
     N.logAccess('admin.open', { path: '/admin/', role: 'admin' });
-    switchTab('overview');
+    switchTab(initialTabFromLocation());
   }
   function showDenied(role) {
     $('#viewLoading').hidden = true; $('#adminMain').hidden = true; $('#adminDenied').hidden = false;
@@ -99,15 +114,63 @@
     renderTab(A.tab);
   }
   function switchTab(tab) {
+    if (!GROUP_OF_TAB[tab]) tab = 'overview';
+    const gid = GROUP_OF_TAB[tab];
+    const group = GROUP_BY_ID[gid];
     A.tab = tab;
-    $$('.admin-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    A.group = gid;
+    A.groupLastTab[gid] = tab;
+    // Level 1 — 활성 그룹 pill (aria-selected + active 스타일)
+    $$('.admin-group-tab').forEach((b) => {
+      const on = b.dataset.group === gid;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    });
+    // Level 2 — 활성 그룹의 하위 탭만 표시 (하위 탭이 1개인 그룹은 행 자체를 숨김)
+    const subbar = $('#adminSubtabbar');
+    if (subbar) subbar.hidden = group.tabs.length <= 1;
+    $$('.admin-tab').forEach((b) => {
+      const inGroup = b.dataset.group === gid;
+      b.hidden = !inGroup;
+      const on = b.dataset.tab === tab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    });
     $$('.admin-panel').forEach((p) => { p.hidden = (p.id !== 'tab-' + tab); });
+    // 딥링크 동기화 (#tab=<tabId>) — 다른 버튼/외부 JS 에서 switchTab(tabId) 호출해도 두 단계가 함께 갱신된다
+    try { if (location.hash !== '#tab=' + tab) history.replaceState(null, '', location.pathname + location.search + '#tab=' + tab); } catch (_) {}
     renderTab(tab);
+  }
+  function switchGroup(gid) {
+    const group = GROUP_BY_ID[gid];
+    if (!group) return;
+    // 그룹별 마지막으로 보던 하위 탭을 기억해 열고, 없으면 첫 탭
+    switchTab(A.groupLastTab[gid] || group.tabs[0]);
+  }
+  function tabFromHash() {
+    try {
+      const h = String(location.hash || '').replace(/^#/, '');
+      const m = h.match(/^(?:tab[=-])?(.+)$/);
+      return (m && GROUP_OF_TAB[m[1]]) ? m[1] : null;
+    } catch (_) { return null; }
+  }
+  function initialTabFromLocation() {
+    try {
+      const q = new URLSearchParams(location.search).get('tab');
+      if (q && GROUP_OF_TAB[q]) return q;
+    } catch (_) {}
+    return tabFromHash() || 'overview';
+  }
+  function setCountPill(sel, n) {
+    const el = $(sel); if (!el) return;
+    el.textContent = n;
+    el.classList.toggle('has-count', n > 0);
   }
   function updateBadges() {
     const drafts = A.d.realtimeDrafts || {};
     const activeRt = Object.values(drafts).filter((d) => d && d.active === true).length;
-    $('#tabSessionsCount').textContent = activeRt;
     const shares = A.d.noteShares || {};
     let pendingAppr = 0, pendingChange = 0;
     let pendingLimit = 0;
@@ -115,9 +178,21 @@
       const by = shares[nid] || {};
       Object.keys(by).forEach((t) => { const r = by[t] || {}; if (r.deleted === false && r.status === 'pending_admin') pendingAppr++; if (r.deleted === false && r.changeStatus === 'pending_admin') pendingChange++; });
     });
-    $('#tabApprovalsCount').textContent = pendingAppr + pendingChange;
     Object.values(A.d.limitRequests || {}).forEach((r) => { if (r && r.status === 'pending') pendingLimit++; });
-    $('#tabLimitReqCount').textContent = pendingLimit;
+    const users = A.d.users || {};
+    const pendingSignups = new Set(
+      Object.keys(A.d.signupQueue || {}).concat(Object.keys(users).filter((u) => users[u] && users[u].status === 'pending'))
+    ).size;
+    const pendingShare = pendingAppr + pendingChange;
+    // Level 2 하위 탭 배지
+    setCountPill('#tabSessionsCount', activeRt);
+    setCountPill('#tabApprovalsCount', pendingShare);
+    setCountPill('#tabLimitReqCount', pendingLimit);
+    setCountPill('#tabUsersPendingCount', pendingSignups);
+    // Level 1 그룹 탭 롤업 배지 (노트=활성 세션 / 공유=승인 대기 / 사용자=한도 요청+가입 대기)
+    setCountPill('#groupCountNotes', activeRt);
+    setCountPill('#groupCountShare', pendingShare);
+    setCountPill('#groupCountUsers', pendingLimit + pendingSignups);
   }
 
   function renderTab(tab) {
@@ -1738,7 +1813,12 @@
   let bound = false;
   function bindStatic() {
     if (bound) return; bound = true;
+    $$('.admin-group-tab').forEach((b) => b.addEventListener('click', () => switchGroup(b.dataset.group)));
     $$('.admin-tab').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+    // 해시 딥링크(#tab=users 등)·외부 JS 호환
+    window.switchTab = switchTab;
+    window.NoteAdmin = Object.assign(window.NoteAdmin || {}, { switchTab: switchTab, switchGroup: switchGroup, groups: TAB_GROUPS });
+    window.addEventListener('hashchange', () => { const t = tabFromHash(); if (t) switchTab(t); });
     $('#btnLogout').addEventListener('click', async () => { try { await N.logAccess('auth.logout', { role: 'admin' }); } catch (_) {} try { await auth.signOut(); } catch (_) {} location.href = '../'; });
 
     // 필터/검색
