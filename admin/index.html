@@ -23,7 +23,20 @@
   </header>
 
   <main class="main-content admin-main">
-    <section id="viewLoading" class="panel loading-panel"><div class="spinner"></div><p class="muted-note">관리자 권한 확인 중…</p></section>
+    <section id="viewLoading" class="panel loading-panel">
+      <div class="spinner" id="adminLoadingSpinner"></div>
+      <p class="muted-note" id="adminLoadingText">관리자 권한 확인 중…</p>
+      <div id="adminLoadingError" class="loading-error" hidden>
+        <div class="status-icon">⚠️</div>
+        <h2>관리자 패널을 불러오지 못했어요</h2>
+        <p class="hero-description" id="adminLoadingErrorMsg"></p>
+        <p class="muted-note mono" id="adminLoadingErrorCode"></p>
+        <div class="viewer-actions" style="justify-content:center">
+          <button type="button" class="btn-glass-primary" id="btnAdminLoadingRetry">다시 시도</button>
+          <button type="button" class="btn-glass" id="btnAdminLoadingLogout">로그아웃</button>
+        </div>
+      </div>
+    </section>
     <section id="viewConfig" class="panel config-panel" hidden>
       <h2>Firebase 설정이 필요해요</h2>
       <p class="hero-description"><span class="mono">js/firebase-config.js</span> 에 Firebase 구성을 입력해 주세요.</p>
@@ -403,7 +416,7 @@
       </section>
     </section>
   </main>
-  <footer class="footer"><span>Personal Note — 관리자 패널</span><span>모든 관리 동작은 운영 로그(adminLogs)에 append-only로 기록됩니다.</span></footer>
+  <footer class="site-copyright">© 2026 Jeong Jae Yun. All rights reserved.</footer>
 </div>
 <div id="toastHost" class="toast-host"></div>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>

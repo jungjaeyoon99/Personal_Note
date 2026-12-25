@@ -61,6 +61,9 @@ SELF_APPROVED = (
 AUTO_APPROVE_ON = "root.child('settings').child('autoApproveSignup').val() === true"
 AUTO_SHARE_ON = "root.child('settings').child('autoApproveShare').val() === true"
 MAINT_OK = "root.child('settings').child('maintenanceMode').val() !== true"
+# 가입/프로필 생성 시 이메일 일치 검사는 대소문자 무시 ("User@Test.com" 과 "user@test.com" 이
+# 서로 다른 계정처럼 거부되어 로그인/가입이 막히지 않도록 auth.token.email 과 toLowerCase() 로 비교한다).
+AUTH_EMAIL_EQ = "(newData.child('email').val().toLowerCase() === auth.token.email.toLowerCase())"
 
 
 def perm(p):
@@ -258,8 +261,8 @@ users_uid_validate = (
     "newData.child('createdAt').val() === now && newData.child('deleted').val() === false "
     "&& !newData.child('deletedAt').exists() && !newData.child('deletedBy').exists() "
     f"&& ({ADMIN} "
-    "|| (newData.child('status').val() === 'pending' && newData.child('email').val() === auth.token.email && newData.child('autoApproved').val() !== true) "
-    f"|| ({AUTO_APPROVE_ON} && newData.child('status').val() === 'approved' && newData.child('email').val() === auth.token.email && newData.child('autoApproved').val() === true))"
+    f"|| (newData.child('status').val() === 'pending' && {AUTH_EMAIL_EQ} && newData.child('autoApproved').val() !== true) "
+    f"|| ({AUTO_APPROVE_ON} && newData.child('status').val() === 'approved' && {AUTH_EMAIL_EQ} && newData.child('autoApproved').val() === true))"
     ") : ("
     "newData.child('createdAt').val() === data.child('createdAt').val() "
     "&& newData.child('email').val() === data.child('email').val() "
@@ -293,7 +296,7 @@ dir_validate = (
     "&& (data.exists() === false ? ("
     "newData.child('createdAt').val() === now "
     "&& (auth.uid === $uid || " + ADMIN + ") "
-    "&& (" + ADMIN + " || newData.child('email').val() === auth.token.email)"
+    "&& (" + ADMIN + " || " + AUTH_EMAIL_EQ + ")"
     ") : ("
     "newData.child('createdAt').val() === data.child('createdAt').val() "
     "&& newData.child('email').val() === data.child('email').val() "
@@ -319,7 +322,7 @@ emailIndex = {
         ".write": (
             "newData.exists() && auth != null && data.exists() === false "
             "&& newData.child('uid').val() === auth.uid "
-            "&& newData.child('email').val() === auth.token.email "
+            "&& " + AUTH_EMAIL_EQ + " "
             "&& newData.child('createdAt').val() === now"
         ),
         ".validate": (
@@ -371,7 +374,7 @@ sp_validate = (
     "&& (data.exists() === false ? ("
     "newData.child('createdAt').val() === now && newData.child('deleted').val() === false "
     "&& !newData.child('deletedAt').exists() && !newData.child('deletedBy').exists() "
-    f"&& ({ADMIN} || (newData.child('status').val() === 'pending' && newData.child('email').val() === auth.token.email))"
+    f"&& ({ADMIN} || (newData.child('status').val() === 'pending' && {AUTH_EMAIL_EQ}))"
     ") : ("
     "newData.child('createdAt').val() === data.child('createdAt').val() "
     "&& newData.child('email').val() === data.child('email').val() "
@@ -744,7 +747,7 @@ userShareInbox = {
 
 # ── notes ────────────────────────────────────────────────────────────────────
 NOTE_REQUIRED = ["ownerUid", "ownerEmail", "title", "sections", "revNumber", "createdAt", "updatedAt", "createdBy", "updatedBy", "deleted"]
-NOTE_OPTIONAL = ["links", "deletedAt", "deletedBy", "previousOwnerUid", "transferredAt", "forcedOpen", "createdByAdmin", "locked", "lockReason", "lockedBy", "lockedAt", "publicSlug"]
+NOTE_OPTIONAL = ["links", "deletedAt", "deletedBy", "previousOwnerUid", "transferredAt", "forcedOpen", "createdByAdmin", "locked", "lockReason", "lockedBy", "lockedAt", "publicSlug", "singleMode"]
 
 SNIP_VALIDATE_MAIN = (
     "newData.exists() && newData.hasChildren(['title','deleted']) "
@@ -753,38 +756,12 @@ SNIP_VALIDATE_MAIN = (
     "&& (!newData.child('empty').exists() || newData.child('empty').val() === true) "
     "&& (!newData.child('revNumber').exists() || (newData.child('revNumber').isNumber() && newData.child('revNumber').val() >= 0 && newData.child('revNumber').val() % 1 === 0)) "
     "&& (!newData.child('ownerUid').exists() || (newData.child('ownerUid').isString() && newData.child('ownerUid').val().length <= 64)) "
-    "&& (!newData.child('ownerEmail').exists() || (newData.child('ownerEmail').isString() && newData.child('ownerEmail').val().length <= 160))"
-)
-
-section_validate = (
-    "$sid.matches(/" + ID_RE + "/) && newData.exists() "
-    "&& newData.hasChildren(['id','heading','body','order','deleted']) "
-    "&& newData.child('id').isString() && newData.child('id').val() === $sid "
-    "&& newData.child('heading').isString() && newData.child('heading').val().length <= 200 "
-    "&& newData.child('body').isString() && newData.child('body').val().length <= 20000 "
-    "&& newData.child('order').isNumber() && newData.child('order').val() >= 0 && newData.child('order').val() <= 100000 && newData.child('order').val() % 1 === 0 "
-    "&& newData.child('deleted').isBoolean() "
-    "&& (!newData.child('deletedAt').exists() || (newData.child('deletedAt').isNumber() && newData.child('deletedAt').val() > 0)) "
-    "&& (!newData.child('deletedBy').exists() || (newData.child('deletedBy').isString() && newData.child('deletedBy').val().length <= 64)) "
-    "&& (newData.child('deleted').val() === false ? (!newData.child('deletedAt').exists() && !newData.child('deletedBy').exists()) "
-    ": (newData.child('deletedAt').isNumber() && newData.child('deletedBy').isString() && ((data.exists() === true && data.child('deleted').val() === true) || (newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid))))"
-)
-
-link_validate = (
-    "$lid.matches(/" + ID_RE + "/) && newData.exists() "
-    "&& newData.hasChildren(['id','label','url','order','deleted']) "
-    "&& newData.child('id').isString() && newData.child('id').val() === $lid "
-    "&& newData.child('label').isString() && newData.child('label').val().length <= 120 "
-    "&& newData.child('url').isString() && newData.child('url').val().length <= 2048 && newData.child('url').val().matches(/^https?:\/\/[^\s]+$/) "
-    "&& newData.child('order').isNumber() && newData.child('order').val() >= 0 && newData.child('order').val() <= 100000 && newData.child('order').val() % 1 === 0 "
-    "&& newData.child('deleted').isBoolean() "
-    "&& (!newData.child('deletedAt').exists() || (newData.child('deletedAt').isNumber() && newData.child('deletedAt').val() > 0)) "
-    "&& (!newData.child('deletedBy').exists() || (newData.child('deletedBy').isString() && newData.child('deletedBy').val().length <= 64)) "
-    "&& (newData.child('deleted').val() === false ? (!newData.child('deletedAt').exists() && !newData.child('deletedBy').exists()) "
-    ": (newData.child('deletedAt').isNumber() && newData.child('deletedBy').isString() && ((data.exists() === true && data.child('deleted').val() === true) || (newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid))))"
+    "&& (!newData.child('ownerEmail').exists() || (newData.child('ownerEmail').isString() && newData.child('ownerEmail').val().length <= 160)) "
+    "&& (!newData.child('singleMode').exists() || newData.child('singleMode').isBoolean())"
 )
 
 # ── 외부 공개 링크(publicLinks) 게스트 접근 헬퍼 ──────────────────────────────
+# (section_validate 보다 먼저 정의 — 게스트가 섹션을 소프트 삭제할 때 재사용)
 NOTE_PUBLIC_SLUG = "root.child('notes').child($noteId).child('publicSlug')"
 
 
@@ -805,6 +782,37 @@ GUEST_LOCKED_OK = (
 )
 GUEST_UID_RE = r"^guest_[A-Za-z0-9_-]{1,56}$"
 
+section_validate = (
+    "$sid.matches(/" + ID_RE + "/) && newData.exists() " 
+    "&& newData.hasChildren(['id','heading','body','order','deleted']) "
+    "&& newData.child('id').isString() && newData.child('id').val() === $sid "
+    "&& newData.child('heading').isString() && newData.child('heading').val().length <= 200 "
+    "&& newData.child('body').isString() && newData.child('body').val().length <= 20000 "
+    "&& newData.child('order').isNumber() && newData.child('order').val() >= 0 && newData.child('order').val() <= 100000 && newData.child('order').val() % 1 === 0 "
+    "&& newData.child('deleted').isBoolean() "
+    "&& (!newData.child('deletedAt').exists() || (newData.child('deletedAt').isNumber() && newData.child('deletedAt').val() > 0)) "
+    "&& (!newData.child('deletedBy').exists() || (newData.child('deletedBy').isString() && newData.child('deletedBy').val().length <= 64)) "
+    "&& (newData.child('deleted').val() === false ? (!newData.child('deletedAt').exists() && !newData.child('deletedBy').exists()) "
+    ": (newData.child('deletedAt').isNumber() && newData.child('deletedBy').isString() && ((data.exists() === true && data.child('deleted').val() === true) "
+    "|| (auth != null && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid) "
+    # 게스트 공개 링크 편집: 통노트 전환 시 섹션 소프트 삭제(deletedBy 'guest') 허용
+    f"|| (auth == null && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === 'guest' && {GUEST_LINK_OK} && {GUEST_PERM_EDIT} && {GUEST_LOCKED_OK}))))"
+)
+
+link_validate = (
+    "$lid.matches(/" + ID_RE + "/) && newData.exists() "
+    "&& newData.hasChildren(['id','label','url','order','deleted']) "
+    "&& newData.child('id').isString() && newData.child('id').val() === $lid "
+    "&& newData.child('label').isString() && newData.child('label').val().length <= 120 "
+    "&& newData.child('url').isString() && newData.child('url').val().length <= 2048 && newData.child('url').val().matches(/^https?:\/\/[^\s]+$/) "
+    "&& newData.child('order').isNumber() && newData.child('order').val() >= 0 && newData.child('order').val() <= 100000 && newData.child('order').val() % 1 === 0 "
+    "&& newData.child('deleted').isBoolean() "
+    "&& (!newData.child('deletedAt').exists() || (newData.child('deletedAt').isNumber() && newData.child('deletedAt').val() > 0)) "
+    "&& (!newData.child('deletedBy').exists() || (newData.child('deletedBy').isString() && newData.child('deletedBy').val().length <= 64)) "
+    "&& (newData.child('deleted').val() === false ? (!newData.child('deletedAt').exists() && !newData.child('deletedBy').exists()) "
+    ": (newData.child('deletedAt').isNumber() && newData.child('deletedBy').isString() && ((data.exists() === true && data.child('deleted').val() === true) || (newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid))))"
+)
+
 note_validate = (
     "$noteId.matches(/" + ID_RE + "/) && newData.exists() "
     f"&& newData.hasChildren({js_arr(NOTE_REQUIRED)}) "
@@ -824,6 +832,7 @@ note_validate = (
     "&& " + opt_str("previousOwnerUid", 64) + " && " + opt_ts("transferredAt")
     + " && " + opt_bool_true("forcedOpen") + " && " + opt_str("createdByAdmin", 64) + " "
     + "&& " + opt_bool("locked") + " && " + opt_str("lockReason", 200) + " && " + opt_str("lockedBy", 64) + " && " + opt_ts("lockedAt") + " "
+    + "&& " + opt_bool("singleMode") + " "
     "&& (newData.child('locked').val() !== true || (newData.child('lockedBy').isString() && newData.child('lockedAt').isNumber() && newData.child('lockedAt').val() > 0)) "
     "&& (newData.child('locked').val() === true || (!newData.child('lockReason').exists() || newData.child('lockReason').isString())) "
     "&& (data.exists() === false || newData.child('forcedOpen').val() === data.child('forcedOpen').val() || (" + ADMIN + " && newData.child('forcedOpen').val() === true)) "
@@ -1046,7 +1055,21 @@ userNotes = {
 
 # ── realtimeDrafts ───────────────────────────────────────────────────────────
 RD_REQUIRED = ["active", "baseSnapshot", "baseRevNumber", "startedBy", "startedByEmail", "startedAt", "live", "liveUpdatedAt", "liveUpdatedBy", "participants"]
-RD_OPTIONAL = ["endedBy", "endedByEmail", "endedAt", "stopReason", "stoppedBy", "stoppedAt", "stoppedByAdmin", "maxDurationMs", "expiresAt"]
+RD_OPTIONAL = ["endedBy", "endedByEmail", "endedAt", "stopReason", "stoppedBy", "stoppedAt", "stoppedByAdmin", "maxDurationMs", "expiresAt", "proofUid"]
+
+# 실시간 협업은 '공유된 노트' 에서만 — 관리자 아닌 사용자가 세션을 새로 열거나 재활성화할 때는
+# (1) 활성 상태(만료 전)인 공개 링크에 실시간 권한이 있거나, (2) 협업자 증명(proofUid)이 필요하다.
+# proofUid 는 실제 noteShares/$noteId 에 accepted + not deleted + (forced || adminApproved) 로 존재해야 하며
+# 클라이언트가 임의의 uid 로 위조할 수 없다. 관리자는 예외(ADMIN)다.
+RD_PROOF_SHARE = "root.child('noteShares').child($noteId).child(newData.child('proofUid').val())"
+RD_PROOF_OK = (
+    "(" + ADMIN + " "
+    f"|| ({GUEST_LINK_OK} && {GUEST_PERM_REALTIME}) "
+    "|| (newData.child('proofUid').isString() "
+    f"&& {RD_PROOF_SHARE}.child('status').val() === 'accepted' "
+    f"&& {RD_PROOF_SHARE}.child('deleted').val() !== true "
+    f"&& ({RD_PROOF_SHARE}.child('forced').val() === true || {RD_PROOF_SHARE}.child('adminApproved').val() === true)))"
+)
 
 rd_read = (
     ADMIN
@@ -1086,12 +1109,14 @@ rd_validate = (
     "&& (!newData.child('stopReason').exists() || " + " || ".join(f"newData.child('stopReason').val() === '{s}'" for s in STOP_REASONS) + ") "
     "&& (newData.child('stoppedByAdmin').val() !== true || " + ADMIN + ") "
     "&& (newData.child('stopReason').val() !== 'admin_save_stop' && newData.child('stopReason').val() !== 'admin_discard_stop' || " + ADMIN + ") "
+    "&& (!newData.child('proofUid').exists() || (newData.child('proofUid').isString() && newData.child('proofUid').val().length >= 1 && newData.child('proofUid').val().length <= 64)) "
     # 시작/재시작(active true & (신규 or 이전 비활성))
     "&& (newData.child('active').val() !== true || ("
     "  (data.exists() === false || data.child('active').val() === false) ? ("
     "     newData.child('startedBy').val() === (auth != null ? auth.uid : 'guest') && newData.child('startedAt').val() === now "
     "     && newData.child('liveUpdatedBy').val() === (auth != null ? auth.uid : 'guest') && newData.child('liveUpdatedAt').val() === now "
     "     && newData.child('baseRevNumber').val() === " + NOTE_OWNER.replace("ownerUid", "revNumber") + ".val() "
+    "     && " + RD_PROOF_OK + " "
     "     && !newData.child('stopReason').exists() && !newData.child('stoppedBy').exists() && !newData.child('endedAt').exists() "
     "  ) : ("
     "     newData.child('startedBy').val() === data.child('startedBy').val() && newData.child('startedAt').val() === data.child('startedAt').val() "
@@ -1258,7 +1283,7 @@ access_validate = (
     "&& " + int_child("screenW", 0, 20000) + " && " + int_child("screenH", 0, 20000) + " "
     "&& " + str_child("aspect", 16) + " "
     "&& newData.child('dpr').isNumber() && newData.child('dpr').val() >= 0 && newData.child('dpr').val() <= 10 "
-    "&& " + str_child("ua", 400) + " && " + str_child("ip", 64) + " "
+    "&& " + str_child("ua", 512) + " && " + str_child("ip", 64) + " "
     "&& newData.child('deleted').isBoolean() && newData.child('deleted').val() === false "
     "&& " + opt_str("noteId", 64)
 )

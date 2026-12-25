@@ -102,6 +102,12 @@ function mkDraft(over) {
     participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: T0 } },
   }, over || {});
 }
+function mkDraftBy(uid, over) {
+  return mkDraft(Object.assign({
+    startedBy: uid, startedByEmail: EMAILS[uid], liveUpdatedBy: uid, startedAt: NOW, liveUpdatedAt: NOW,
+    participants: { [uid]: { email: EMAILS[uid], role: uid === 'uid-admin' ? 'admin' : 'user', joinedAt: NOW } },
+  }, over || {}));
+}
 function mkPresence(over) { return Object.assign({ online: true, email: EMAILS['uid-user'], role: 'user', displayName: '유저', lastSeen: T0 }, over || {}); }
 function mkLog(over) {
   return Object.assign({ event: 'note.edit', actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'admin', ts: T0, detail: '테스트', deleted: false }, over || {});
@@ -179,6 +185,9 @@ function tryWrite(actor, p, value, root, now) {
 }
 function tryRead(actor, p, root) {
   return ENGINE.canRead(p, { auth: actor ? authOf(actor) : null, root: root || buildRoot() });
+}
+function tryWriteAs(authCtx, p, value, root, now) {
+  return ENGINE.checkWrite(p, value === undefined ? null : value, { auth: authCtx, root: root || buildRoot(), now: now || NOW }).allowed;
 }
 
 /* ════════════════════════════ STATIC LINT ════════════════════════════════ */
@@ -310,6 +319,16 @@ setGroup('static');
   check('userShareInbox mirrors noteShares', R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')"));
   check('note validate non-admin ownerUid immutable (ADMIN-only transfer)', R.notes.$noteId['.validate'].includes('previousOwnerUid') && R.notes.$noteId['.validate'].includes("val() === now"));
   check('userModeration self-read fields exclude adminMemo', Object.keys(R.userModeration.$uid).filter((k) => !k.startsWith('.')).every((k) => k === 'adminMemo' ? Object.keys(R.userModeration.$uid[k]).length === 0 : true));
+  // 2026-12-25 추가 기능 정적 계약
+  check('singleMode optional boolean validated on notes', !!(R.notes.$noteId['.validate'].includes("newData.child('singleMode')") && R.notes.$noteId['.validate'].includes("newData.child('singleMode').isBoolean()")) && R.notes.$noteId.singleMode && R.notes.$noteId.$other['.validate'] === false);
+  check('singleMode allowed in snapshot validation (before/after/baseSnapshot/live)', R.noteHistory.$noteId.$revId.before['.validate'].includes("newData.child('singleMode').isBoolean()") && R.realtimeDrafts.$noteId.live['.validate'].includes("newData.child('singleMode').isBoolean()"));
+  check('realtimeDrafts validates optional proofUid string 1..64', R.realtimeDrafts.$noteId['.validate'].includes("newData.child('proofUid')") && R.realtimeDrafts.$noteId['.validate'].includes("newData.child('proofUid').isString()") && R.realtimeDrafts.$noteId.proofUid && R.realtimeDrafts.$noteId.$other['.validate'] === false);
+  check('realtimeDrafts start/reactivation requires proofUid share or public link (or ADMIN)', R.realtimeDrafts.$noteId['.validate'].includes("newData.child('proofUid').isString() && root.child('noteShares').child($noteId).child(newData.child('proofUid').val()).child('status').val() === 'accepted'") && R.realtimeDrafts.$noteId['.validate'].includes(".child('deleted').val() !== true") && R.realtimeDrafts.$noteId['.validate'].includes(".child('forced').val() === true ||") && R.realtimeDrafts.$noteId['.validate'].includes(".child('adminApproved').val() === true"));
+  check('realtimeDrafts proof does not use numChildren (no count spoofing)', !JSON.stringify(R.realtimeDrafts).includes('numChildren'));
+  check('email matching is case-insensitive via toLowerCase in users/userDirectory/emailIndex/signupPending', R.users.$uid['.validate'].includes("newData.child('email').val().toLowerCase() === auth.token.email.toLowerCase()") && R.userDirectory.$uid['.validate'].includes("toLowerCase() === auth.token.email.toLowerCase()") && R.emailIndex.$emailKey['.write'].includes("toLowerCase() === auth.token.email.toLowerCase()") && R.signupPending.$uid['.validate'].includes("toLowerCase() === auth.token.email.toLowerCase()"));
+  check('accessLogs ua limit raised to 512', R.accessLogs.$logId['.validate'].includes("newData.child('ua').val().length <= 512"));
+  check('section validate allows guest soft-delete (deletedBy guest) only via active edit public link', R.notes.$noteId.sections.$sid['.validate'].includes("newData.child('deletedBy').val() === 'guest'"));
+  check('no legacy .footer markup remains in HTML (site-copyright only)', ['index.html', 'admin/index.html', 'share/index.html'].every((f) => { const h = fs.readFileSync(path.join(__dirname, '..', f), 'utf8'); return h.includes('<footer class="site-copyright">© 2026 Jeong Jae Yun. All rights reserved.</footer>') && !/class="footer"/.test(h); }));
 
   /* ══════════════════════════════════════════════════════════════════════
      Firebase RTDB 컴파일러 정적 유효성 검사 (전체 .read/.write/.validate AST)
@@ -585,18 +604,19 @@ function editedNote(note, actor, patch, now) {
   const Rview = withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms() }));
   check('view-only collaborator can read note', tryRead('uid-other', 'notes/n-u1', Rview));
   check('view-only collaborator CANNOT edit note', !tryWrite('uid-other', 'notes/n-u1', editedNote(Rview.notes['n-u1'], 'uid-other', { title: '안됨' }), Rview));
-  check('view-only collaborator cannot write realtimeDraft', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraft({ startedBy: 'uid-other', startedByEmail: EMAILS['uid-other'], liveUpdatedBy: 'uid-other', startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-other': { email: EMAILS['uid-other'], role: 'user', joinedAt: NOW } } }), Rview));
+  check('view-only collaborator cannot write realtimeDraft', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Rview));
   // edit-only (no realtime)
-  check('edit-only collaborator cannot start realtime draft', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraft({ startedBy: 'uid-other', startedByEmail: EMAILS['uid-other'], liveUpdatedBy: 'uid-other', startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-other': { email: EMAILS['uid-other'], role: 'user', joinedAt: NOW } } }), Racc));
+  check('edit-only collaborator cannot start realtime draft', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Racc));
   // edit + realtime
-  const Rrt = withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, realtime: true }) }));
-  check('edit+realtime collaborator can start realtime draft', tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraft({ startedBy: 'uid-other', startedByEmail: EMAILS['uid-other'], liveUpdatedBy: 'uid-other', startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-other': { email: EMAILS['uid-other'], role: 'user', joinedAt: NOW } } }), Rrt));
+  const RrtShare = mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, realtime: true }) });
+  const Rrt = withShare('uid-other', RrtShare);
+  check('edit+realtime collaborator can start realtime draft', tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Rrt));
   check('edit+realtime collaborator can write presence (own uid)', tryWrite('uid-other', 'realtimePresence/n-u1/uid-other', mkPresence({ email: EMAILS['uid-other'], lastSeen: NOW }), Rrt));
   check('collaborator cannot write presence for another uid', !tryWrite('uid-other', 'realtimePresence/n-u1/uid-user', mkPresence({ lastSeen: NOW }), Rrt));
   // edit + delete
   const Rdel = withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, delete: true }) }));
   check('edit+delete collaborator can soft-delete note', tryWrite('uid-other', 'notes/n-u1', editedNote(Rdel.notes['n-u1'], 'uid-other', { deleted: true, deletedAt: NOW, deletedBy: 'uid-other' }), Rdel));
-  check('edit+delete collaborator (no realtime) cannot start realtime', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraft({ startedBy: 'uid-other', startedByEmail: EMAILS['uid-other'], liveUpdatedBy: 'uid-other', startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-other': { email: EMAILS['uid-other'], role: 'user', joinedAt: NOW } } }), Rdel));
+  check('edit+delete collaborator (no realtime) cannot start realtime', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Rdel));
 
   // revoked share → no access
   const Rrev = withShare('uid-other', mkShare({ targetUid: 'uid-other', status: 'revoked', deleted: true, deletedAt: T0 + 5, deletedBy: 'uid-user', revokedBy: 'uid-user', revokedAt: T0 + 5 }));
@@ -606,7 +626,7 @@ function editedNote(note, actor, patch, now) {
   check('pending invitee cannot read realtimeDrafts', !tryRead('uid-other', 'realtimeDrafts/n-u1', Rpend));
   check('pending invitee cannot read realtimePresence', !tryRead('uid-other', 'realtimePresence/n-u1/uid-user', Rpend));
   check('non-collaborator (uid-mate) cannot read realtimeDrafts', !tryRead('uid-mate', 'realtimeDrafts/n-u1', Rrt));
-  check('non-collaborator cannot write realtimeDrafts', !tryWrite('uid-mate', 'realtimeDrafts/n-u1', mkDraft({ startedBy: 'uid-mate', startedByEmail: EMAILS['uid-mate'], liveUpdatedBy: 'uid-mate', startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-mate': { email: EMAILS['uid-mate'], role: 'user', joinedAt: NOW } } }), Rrt));
+  check('non-collaborator cannot write realtimeDrafts', !tryWrite('uid-mate', 'realtimeDrafts/n-u1', mkDraftBy('uid-mate', { proofUid: 'uid-other' }), Rrt));
 
   // inbox mirror consistency
   const acc = Object.assign({}, approved, { status: 'accepted', respondedAt: NOW, updatedAt: NOW });
@@ -616,9 +636,9 @@ function editedNote(note, actor, patch, now) {
   check('inbox mirror inconsistent (status mismatch) DENIED', !tryWrite('uid-other', 'userShareInbox/uid-other/n-u1', Object.assign({}, inboxRec, { status: 'pending_admin' }), RaccRoot));
   check('user cannot read another user inbox', !tryRead('uid-mate', 'userShareInbox/uid-other/n-u1', RaccRoot));
 
-  // realtime draft rules (owner)
-  const Rowner = buildRoot();
-  const draftNew = mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } });
+  // realtime draft rules (owner · 공유된 노트 — accepted 협업자를 proofUid 로 증명)
+  const Rowner = withShare('uid-other', RrtShare);
+  const draftNew = mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, proofUid: 'uid-other', participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } });
   check('owner can start realtime draft', tryWrite('uid-user', 'realtimeDrafts/n-u1', draftNew, Rowner));
   check('draft invalid participant key DENIED (wildcard $puid.matches guard, no sibling $other)', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { participants: { 'bad key!': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } }), Rowner));
   check('draft participant unknown field DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW, hack: 1 } } }), Rowner));
@@ -629,7 +649,7 @@ function editedNote(note, actor, patch, now) {
   check('owner cannot set stopReason admin_* even without flag', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { active: false, stopReason: 'admin_discard_stop', stoppedBy: 'uid-user', stoppedAt: NOW, endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: NOW }), Rdraft));
   check('owner can end realtime draft normally', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { active: false, stopReason: 'normal_end', stoppedBy: 'uid-user', stoppedAt: NOW, endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: NOW }), Rdraft));
   check('draft hard delete DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', null, Rdraft) && !tryWrite('uid-admin', 'realtimeDrafts/n-u1', null, Rdraft));
-  check('draft finished → restart ALLOWED with new base', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { startedAt: NOW, liveUpdatedAt: NOW }), buildRoot((r) => { r.realtimeDrafts['n-u1'] = Object.assign({}, draftNew, { active: false, stopReason: 'normal_end', stoppedBy: 'uid-user', stoppedAt: T0, endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: T0 }); })));
+  check('draft finished → restart ALLOWED with new base', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, draftNew, { startedAt: NOW, liveUpdatedAt: NOW }), buildRoot((r) => { r.noteShares['n-u1'] = { 'uid-other': RrtShare }; r.realtimeDrafts['n-u1'] = Object.assign({}, draftNew, { active: false, stopReason: 'normal_end', stoppedBy: 'uid-user', stoppedAt: T0, endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: T0 }); })));
 
   // realtime history record valid
   const realtimeHist = mkHist(4, {
@@ -695,10 +715,10 @@ function editedNote(note, actor, patch, now) {
   check('maintenance ON: admin can still edit note', tryWrite('uid-admin', 'notes/n-u1', editedNote(Rmaint.notes['n-u1'], 'uid-admin', { title: 'admin edit' }), Rmaint));
 
   // locked note
-  const Rlock = buildRoot((r) => { r.notes['n-u1'] = mkNote({ revNumber: 4, locked: true, lockReason: '검토', lockedBy: 'uid-admin', lockedAt: T0 }); });
+  const Rlock = buildRoot((r) => { r.notes['n-u1'] = mkNote({ revNumber: 4, locked: true, lockReason: '검토', lockedBy: 'uid-admin', lockedAt: T0 }); r.noteShares['n-u1'] = { 'uid-other': mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, realtime: true }) }) }; });
   check('locked note: owner can still READ', tryRead('uid-user', 'notes/n-u1', Rlock));
   check('locked note: owner CANNOT edit', !tryWrite('uid-user', 'notes/n-u1', editedNote(Rlock.notes['n-u1'], 'uid-user', { title: 'x' }), Rlock));
-  check('locked note: owner cannot start realtime', !tryWrite('uid-user', 'realtimeDrafts/n-u1', mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, baseRevNumber: 4, baseSnapshot: mkSnap({ revNumber: 4 }), participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } }), Rlock));
+  check('locked note: owner cannot start realtime', !tryWrite('uid-user', 'realtimeDrafts/n-u1', mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, proofUid: 'uid-other', baseRevNumber: 4, baseSnapshot: mkSnap({ revNumber: 4 }), participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } }), Rlock));
   check('locked note: admin can still edit', tryWrite('uid-admin', 'notes/n-u1', editedNote(Rlock.notes['n-u1'], 'uid-admin', { title: 'admin unlock edit' }), Rlock));
   check('locked note: owner cannot unlock (locked change DENIED)', !tryWrite('uid-user', 'notes/n-u1', editedNote(Rlock.notes['n-u1'], 'uid-user', { locked: false }), Rlock));
 
@@ -713,6 +733,98 @@ function editedNote(note, actor, patch, now) {
   check('pending user cannot create note', !tryWrite('uid-pend', 'notes/n-p1', mkNote({ ownerUid: 'uid-pend', ownerEmail: EMAILS['uid-pend'], revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-pend', updatedBy: 'uid-pend' }), R));
   check('pending user cannot read notes parent', !tryRead('uid-pend', 'notes', R));
   check('rejected user cannot create note', !tryWrite('uid-rej', 'notes/n-r1', mkNote({ ownerUid: 'uid-rej', ownerEmail: EMAILS['uid-rej'], revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-rej', updatedBy: 'uid-rej' }), R));
+
+  // ── 실시간 협업 제한: 공유된 노트만 (proofUid) · 관리자 예외 · 공개 링크(pubSlug realtime) ──
+  {
+    const RtShare = mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, realtime: true }) });
+    const ownerDraft = mkDraft({ startedAt: NOW, liveUpdatedAt: NOW, participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: NOW } } });
+    const Rsolo = buildRoot();
+    check('realtime solo note: owner draft WITHOUT proofUid DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', ownerDraft, Rsolo));
+    check('realtime solo note: owner draft with FAKE proofUid DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-fake' }), Rsolo));
+    check('realtime solo note: proofUid = another non-collaborator (uid-mate) DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-mate' }), Rsolo));
+    check('realtime shared note: owner draft with accepted collaborator proofUid ALLOWED', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', RtShare)));
+    check('realtime shared note: forced accepted collaborator proofUid ALLOWED', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', mkShare({ targetUid: 'uid-other', forced: true, respondedAt: undefined, perms: mkPerms({ edit: true, realtime: true }) }))));
+    const pendingShare = mkShare({ targetUid: 'uid-other', status: 'pending_recipient', perms: mkPerms({ edit: true, realtime: true }) }); delete pendingShare.respondedAt;
+    check('realtime: proofUid pointing to pending_recipient share DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', pendingShare)));
+    const revokedShare = mkShare({ targetUid: 'uid-other', status: 'revoked', deleted: true, deletedAt: T0 + 5, deletedBy: 'uid-user', revokedBy: 'uid-user', revokedAt: T0 + 5 });
+    check('realtime: proofUid pointing to revoked/deleted share DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', revokedShare)));
+    const acceptedDeleted = Object.assign({}, RtShare, { deleted: true, deletedAt: T0 + 5, deletedBy: 'uid-user' });
+    check('realtime: proofUid pointing to accepted-but-deleted share DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', acceptedDeleted)));
+    const noApprove = Object.assign({}, RtShare, { adminApproved: false, forced: false });
+    check('realtime: proofUid share without forced/adminApproved DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), withShare('uid-other', noApprove)));
+    const otherNoteRoot = buildRoot((r) => { r.noteShares['n-o1'] = { 'uid-other': RtShare }; });
+    check('realtime: proofUid scoped to $noteId (share on another note does not count) DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other' }), otherNoteRoot));
+    check('realtime: proofUid non-string (number) DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 123 }), withShare('uid-other', RtShare)));
+    check('realtime: proofUid empty string DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: '' }), withShare('uid-other', RtShare)));
+    // collaborator opens with own uid as proofUid
+    check('realtime: collaborator opens session with own uid proofUid ALLOWED', tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Rrt));
+    check('realtime: collaborator WITHOUT proofUid DENIED', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other'), Rrt));
+    check('realtime: collaborator with someone else\'s uid proofUid DENIED (fake)', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-mate' }), Rrt));
+    // reactivation (active:false → true) is also gated
+    const endedDraft = Object.assign({}, ownerDraft, { proofUid: 'uid-other', active: false, stopReason: 'normal_end', stoppedBy: 'uid-user', stoppedAt: T0, endedBy: 'uid-user', endedByEmail: EMAILS['uid-user'], endedAt: T0 });
+    const RsoloEnded = buildRoot((r) => { r.realtimeDrafts['n-u1'] = endedDraft; });
+    check('realtime solo note: non-admin REACTIVATION without proofUid DENIED', !tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { startedAt: NOW, liveUpdatedAt: NOW }), RsoloEnded));
+    const RsharedEnded = withShare('uid-other', RtShare);
+    RsharedEnded.realtimeDrafts['n-u1'] = endedDraft;
+    check('realtime shared note: REACTIVATION with accepted proofUid ALLOWED', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, ownerDraft, { proofUid: 'uid-other', startedAt: NOW, liveUpdatedAt: NOW }), RsharedEnded));
+    // live update on an already-active draft (started by admin on a solo note) does not re-check proof
+    const adminStarted = Object.assign({}, ownerDraft, { startedBy: 'uid-admin', startedByEmail: EMAILS['uid-admin'], liveUpdatedBy: 'uid-admin', startedAt: T0, liveUpdatedAt: T0, participants: { 'uid-admin': { email: EMAILS['uid-admin'], role: 'admin', joinedAt: T0 } } });
+    const RsoloActive = buildRoot((r) => { r.realtimeDrafts['n-u1'] = adminStarted; });
+    check('realtime: live update on already-active admin-started draft does not require proofUid ALLOWED', tryWrite('uid-user', 'realtimeDrafts/n-u1', Object.assign({}, adminStarted, { live: mkSnap({ title: '라이브' }), liveUpdatedAt: NOW, liveUpdatedBy: 'uid-user' }), RsoloActive));
+    // active public link with realtime perm allows non-admin without proofUid; expired/revoked/no-perm denied
+    check('realtime: solo note with active publicSlug realtime perm ALLOWED without proofUid', tryWrite('uid-user', 'realtimeDrafts/n-u1', ownerDraft, guestRoot({ perms: { view: true, edit: true, realtime: true } })));
+    check('realtime: public link realtime EXPIRED → DENIED without proofUid', !tryWrite('uid-user', 'realtimeDrafts/n-u1', ownerDraft, guestRoot({ perms: { view: true, edit: true, realtime: true }, expiresAt: 1 })));
+    check('realtime: public link without realtime perm → DENIED without proofUid', !tryWrite('uid-user', 'realtimeDrafts/n-u1', ownerDraft, guestRoot({ perms: { view: true, edit: true, realtime: false } })));
+    check('realtime: public link inactive/deleted → DENIED without proofUid', !tryWrite('uid-user', 'realtimeDrafts/n-u1', ownerDraft, guestRoot({ perms: { view: true, edit: true, realtime: true }, active: false, deleted: true })));
+  }
+
+  // ── real-world accessLogs 값 (Android Chrome 등) — dpr 소수 · IPv6 · 긴 UA ──
+  {
+    const baseUA = 'Mozilla/5.0 (Linux; Android 14; SM-S928N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ';
+    const longUA = baseUA + 'x'.repeat(512 - baseUA.length);
+    check('accessLog: float dpr 2.625 + IPv6 + long UA(512) ALLOWED', tryWrite('uid-user', 'accessLogs/l-real1', mkAccess({ ts: NOW, dpr: 2.625, ip: '2001:0db8:85a3:0000:0000:8a2e:0370:7334', ua: longUA, screenW: 412, screenH: 915, aspect: '0.45' }), R));
+    check('accessLog: empty ip (getIp timeout) ALLOWED', tryWrite('uid-user', 'accessLogs/l-real2', mkAccess({ ts: NOW, ip: '' }), R));
+    check('accessLog: ua > 512 chars DENIED', !tryWrite('uid-user', 'accessLogs/l-real3', mkAccess({ ts: NOW, ua: 'x'.repeat(513) }), R));
+    check('accessLog: ip > 64 chars DENIED', !tryWrite('uid-user', 'accessLogs/l-real4', mkAccess({ ts: NOW, ip: 'a'.repeat(65) }), R));
+  }
+
+  // ── ensureProfile 분리 쓰기 + 대소문자 무시 이메일 일치 ──
+  {
+    const authM = { uid: 'uid-new', token: { email: 'NewUser@Note.Test' } };
+    const Rcase = buildRoot();
+    const rec = { email: 'newuser@note.test', displayName: 'CaseUser', status: 'pending', createdAt: NOW, updatedAt: NOW, deleted: false };
+    check('ensureProfile split: users/{uid} signup with mixed-case auth email ALLOWED', tryWriteAs(authM, 'users/uid-new', rec, Rcase));
+    check('ensureProfile split: userDirectory with mixed-case auth email ALLOWED', tryWriteAs(authM, 'userDirectory/uid-new', { email: 'newuser@note.test', emailLower: 'newuser@note.test', displayName: 'CaseUser', createdAt: NOW, updatedAt: NOW }, Rcase));
+    check('ensureProfile split: signupPending with mixed-case auth email ALLOWED', tryWriteAs(authM, 'signupPending/uid-new', { email: 'newuser@note.test', displayName: 'CaseUser', status: 'pending', createdAt: NOW, updatedAt: NOW, deleted: false }, Rcase));
+    check('ensureProfile split: signupQueue write ALLOWED', tryWriteAs(authM, 'signupQueue/uid-new', true, Rcase));
+    check('ensureProfile split: emailIndex with mixed-case auth email ALLOWED', tryWriteAs(authM, 'emailIndex/newuser@note,test', { uid: 'uid-new', email: 'newuser@note.test', createdAt: NOW }, Rcase));
+    check('ensureProfile split: accessLog with real device values ALLOWED', tryWriteAs(authM, 'accessLogs/l-new', mkAccess({ uid: 'uid-new', email: 'newuser@note.test', ts: NOW, dpr: 2.625, ip: '2001:db8::1', ua: 'UA' }), Rcase));
+    check('ensureProfile split: unrelated email in users/{uid} still DENIED', !tryWriteAs(authM, 'users/uid-new', Object.assign({}, rec, { email: 'someoneelse@note.test' }), Rcase));
+    check('ensureProfile split: emailIndex with wrong uid still DENIED', !tryWriteAs(authM, 'emailIndex/newuser@note,test', { uid: 'uid-other', email: 'newuser@note.test', createdAt: NOW }, Rcase));
+    check('ensureProfile split: non-admin self-approve (status approved, no autoApprove) DENIED', !tryWriteAs(authM, 'users/uid-new', Object.assign({}, rec, { status: 'approved' }), Rcase));
+    // 관리자 역할 + users/{uid} 없음 → 첫 로그인 자가 승인
+    const authA = { uid: 'uid-fresh-admin', token: { email: EMAILS['uid-fresh-admin'] } };
+    const faRec = { email: EMAILS['uid-fresh-admin'], displayName: 'fresh', status: 'approved', approvedBy: 'uid-fresh-admin', approvedByEmail: EMAILS['uid-fresh-admin'], approvedAt: NOW, selfApproved: true, autoApproved: false, createdAt: NOW, updatedAt: NOW, deleted: false };
+    const Rfa = buildRoot();
+    check('admin self-approve first login (no users row): users/{uid} ALLOWED', tryWriteAs(authA, 'users/uid-fresh-admin', faRec, Rfa));
+    check('admin self-approve first login: userDirectory ALLOWED', tryWriteAs(authA, 'userDirectory/uid-fresh-admin', { email: EMAILS['uid-fresh-admin'], emailLower: EMAILS['uid-fresh-admin'], displayName: 'fresh', createdAt: NOW, updatedAt: NOW }, Rfa));
+    check('admin self-approve first login: emailIndex ALLOWED', tryWriteAs(authA, 'emailIndex/freshadmin@note,test', { uid: 'uid-fresh-admin', email: EMAILS['uid-fresh-admin'], createdAt: NOW }, Rfa));
+    const authAcase = { uid: 'uid-fresh-admin', token: { email: 'FreshAdmin@Note.Test' } };
+    check('admin self-approve with mixed-case auth email ALLOWED', tryWriteAs(authAcase, 'users/uid-fresh-admin', faRec, Rfa));
+  }
+
+  // ── singleMode (통노트) 불린 검증 ──
+  {
+    const Rsingle = buildRoot();
+    check('singleMode: create note with singleMode:true ALLOWED', tryWrite('uid-user', 'notes/n-single1', mkNote({ revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-user', updatedBy: 'uid-user', singleMode: true }), Rsingle));
+    check('singleMode: edit note singleMode:false ALLOWED', tryWrite('uid-user', 'notes/n-u1', editedNote(Rsingle.notes['n-u1'], 'uid-user', { singleMode: false }), Rsingle));
+    check('singleMode: edit note singleMode:true ALLOWED', tryWrite('uid-user', 'notes/n-u1', editedNote(Rsingle.notes['n-u1'], 'uid-user', { singleMode: true }), Rsingle));
+    check('singleMode: string value DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(Rsingle.notes['n-u1'], 'uid-user', { singleMode: 'true' }), Rsingle));
+    check('singleMode: number value DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(Rsingle.notes['n-u1'], 'uid-user', { singleMode: 1 }), Rsingle));
+    const RsingleH = buildRoot((r) => { r.notes['n-u1'] = mkNote({ revNumber: 4 }); });
+    check('singleMode: history snapshot with singleMode boolean ALLOWED', tryWrite('uid-user', 'noteHistory/n-u1/r4', mkHist(4, { createdAt: NOW, before: mkSnap({ revNumber: 3, singleMode: false }), after: mkSnap({ revNumber: 4, singleMode: true }) }), RsingleH));
+    check('singleMode: history snapshot with singleMode string DENIED', !tryWrite('uid-user', 'noteHistory/n-u1/r4', mkHist(4, { createdAt: NOW, after: mkSnap({ revNumber: 4, singleMode: 'yes' }) }), RsingleH));
+  }
 }
 
 /* ════════════════════════════ SUBADMIN ═════════════════════════════════════ */
@@ -894,6 +1006,16 @@ setGroup('admin');
   check('admin discard-stop draft ALLOWED', tryWrite('uid-admin', 'realtimeDrafts/n-u1', Object.assign({}, draft, { active: false, stopReason: 'admin_discard_stop', stoppedBy: 'uid-admin', stoppedAt: NOW, stoppedByAdmin: true, endedBy: 'uid-admin', endedByEmail: EMAILS['uid-admin'], endedAt: NOW }), Rd));
   const stoppedRoot = buildRoot((r) => { r.realtimeDrafts['n-u1'] = saveStop; r.notes['n-u1'] = editedNote(r.notes['n-u1'], 'uid-admin', { title: '관리자 협업' }); });
   check('admin save-stop: note commit + realtime history with stoppedByAdmin ALLOWED', tryWrite('uid-admin', 'notes/n-u1', stoppedRoot.notes['n-u1'], Rd) && tryWrite('uid-admin', 'noteHistory/n-u1/r4', mkHist(4, { editType: 'realtime', createdAt: NOW, editorUid: 'uid-admin', editorEmail: EMAILS['uid-admin'], editorRole: 'admin', stoppedByAdmin: true, stopReason: 'admin_save_stop', stoppedBy: 'uid-admin', stoppedAt: NOW, startedBy: 'uid-user', startedByEmail: EMAILS['uid-user'], startedAt: T0, endedBy: 'uid-admin', endedByEmail: EMAILS['uid-admin'], endedAt: NOW, participants: { 'uid-user': { email: EMAILS['uid-user'], role: 'user', joinedAt: T0 }, 'uid-admin': { email: EMAILS['uid-admin'], role: 'admin', joinedAt: NOW } } }), stoppedRoot));
+
+  // ── 실시간 협업 제한: 관리자는 예외 (혼자 쓰는 노트에서도 proofUid 없이 열 수 있다) ──
+  {
+    const RsoloAdmin = buildRoot();
+    const adminSoloDraft = mkDraftBy('uid-admin', {});
+    check('admin can open realtime draft on a SOLO note WITHOUT proofUid ALLOWED', tryWrite('uid-admin', 'realtimeDrafts/n-u1', adminSoloDraft, RsoloAdmin));
+    const adminEnded = Object.assign({}, adminSoloDraft, { active: false, stopReason: 'normal_end', stoppedBy: 'uid-admin', stoppedAt: T0, endedBy: 'uid-admin', endedByEmail: EMAILS['uid-admin'], endedAt: T0 });
+    check('admin REACTIVATION on solo note without proofUid ALLOWED', tryWrite('uid-admin', 'realtimeDrafts/n-u1', Object.assign({}, adminSoloDraft, { startedAt: NOW, liveUpdatedAt: NOW }), buildRoot((r) => { r.realtimeDrafts['n-u1'] = adminEnded; })));
+    check('admin can open realtime draft on a shared note WITHOUT proofUid ALLOWED', tryWrite('uid-admin', 'realtimeDrafts/n-u1', adminSoloDraft, withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, realtime: true }) }))));
+  }
 
   // userModeration admin actions
   check('admin can ban user (permanent)', tryWrite('uid-admin', 'userModeration/uid-user', mkMod({ banned: true, banReason: '규칙 위반', banBy: 'uid-admin', banAt: NOW, updatedAt: NOW, updatedBy: 'uid-admin' }), R));
@@ -1091,6 +1213,12 @@ setGroup('unauth');
   check('guest presence with non-guest uid/key DENIED', !tryWrite(null, 'realtimePresence/n-u1/uid-user', { online: true, email: 'guest@public-link', role: 'user', displayName: 'x', lastSeen: NOW }, Rrt) && !tryWrite(null, 'realtimePresence/n-u1/guest_abc', { online: true, email: 'guest@public-link', role: 'user', displayName: 'x', lastSeen: NOW }, Rrt));
   check('guest cannot read realtimePresence without realtime perm (but may with)', tryRead(null, 'realtimePresence/n-u1/guest_abc', Rrt) && tryRead(null, 'realtimeDrafts/n-u1', Rrt));
   check('guest cannot write noteHistory/adminLogs/accessLogs even with edit perm', !tryWrite(null, 'adminLogs/gl1', mkLog({ event: 'note.edit', ts: NOW, actorUid: 'guest', actorEmail: 'guest@public-link', actorRole: 'guest' }), Redit) && !tryWrite(null, 'accessLogs/gl2', mkAccess({ ts: NOW }), Redit));
+  // 게스트 통노트 전환: 섹션 소프트 삭제(deletedBy guest) 허용 · 타 uid 위조 거부
+  check('guest single-mode merge: extra section soft-delete with deletedBy guest ALLOWED', tryWrite(null, 'notes/n-u1', editedNote(Redit.notes['n-u1'], 'guest', { singleMode: true, sections: { s1: sec('s1', { body: '합친 본문' }), s2: sec('s2', { deleted: true, deletedAt: NOW, deletedBy: 'guest' }) } }), Redit));
+  check('guest single-mode: section soft-delete with deletedBy another uid DENIED', !tryWrite(null, 'notes/n-u1', editedNote(Redit.notes['n-u1'], 'guest', { sections: { s1: sec('s1'), s2: sec('s2', { deleted: true, deletedAt: NOW, deletedBy: 'uid-user' }) } }), Redit));
+  check('guest single-mode: section soft-delete via view-only link DENIED', !tryWrite(null, 'notes/n-u1', editedNote(Rg.notes['n-u1'], 'guest', { sections: { s1: sec('s1'), s2: sec('s2', { deleted: true, deletedAt: NOW, deletedBy: 'guest' }) } }), Rg));
+  check('guest singleMode string value DENIED', !tryWrite(null, 'notes/n-u1', editedNote(Redit.notes['n-u1'], 'guest', { singleMode: 'yes' }), Redit));
+  check('guest singleMode boolean ALLOWED', tryWrite(null, 'notes/n-u1', editedNote(Redit.notes['n-u1'], 'guest', { singleMode: true }), Redit));
 }
 setGroup('user');
 {

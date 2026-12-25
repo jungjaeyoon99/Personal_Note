@@ -101,6 +101,17 @@
 .snap-section p { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: #475467; }
 .snap-section.diff-changed { background: #fff8db; border-radius: 8px; padding: 4px 6px; outline: 1px solid #f3d98b; }
 .diff-owner { font-size: 11px; color: #6d28d9; font-weight: 700; }
+
+/* ── 로딩 오류 / 재시도 + 통노트(단일 본문) 모드 ────────────────────────── */
+.loading-error { margin-top: 6px; }
+.loading-error h2 { margin-bottom: 8px; }
+.loading-error .viewer-actions { justify-content: center; margin-top: 16px; }
+.editor-head-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.editor-head-top .btn-glass { flex: none; }
+.single-body { min-height: 260px; line-height: 1.8; font-size: 14.5px; }
+.viewer-single-body { padding: 2px 2px 8px; }
+.viewer-single-body .body { white-space: pre-wrap; overflow-wrap: anywhere; color: #344054; font-size: 14.5px; line-height: 1.8; margin: 0; }
+.rt-solo-notice { color: #b54708; font-weight: 650; }
 @media (max-width: 860px) {
   .login-layout { grid-template-columns: 1fr; gap: 22px; max-width: 560px; margin: 0 auto; }
   .workspace-grid { grid-template-columns: 1fr; }

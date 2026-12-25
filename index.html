@@ -26,8 +26,18 @@
   <main class="main-content">
     <!-- 로딩 -->
     <section id="viewLoading" class="panel loading-panel">
-      <div class="spinner"></div>
-      <p class="muted-note" style="text-align:center">불러오는 중…</p>
+      <div class="spinner" id="loadingSpinner"></div>
+      <p class="muted-note" id="loadingText" style="text-align:center">불러오는 중…</p>
+      <div id="loadingError" class="loading-error" hidden>
+        <div class="status-icon">⚠️</div>
+        <h2>노트를 불러오지 못했어요</h2>
+        <p class="hero-description" id="loadingErrorMsg"></p>
+        <p class="muted-note mono" id="loadingErrorCode"></p>
+        <div class="viewer-actions" style="justify-content:center">
+          <button type="button" class="btn-glass-primary" id="btnLoadingRetry">다시 시도</button>
+          <button type="button" class="btn-glass" id="btnLoadingLogout">로그아웃</button>
+        </div>
+      </div>
     </section>
 
     <!-- Firebase 설정 안내 -->
@@ -175,6 +185,7 @@
               <button class="btn-glass-success" id="btnRestoreNote" hidden>복구</button>
               <button class="btn-glass btn-sm" id="btnAdminHistory" hidden>편집 기록 보기</button>
             </div>
+            <p class="inline-hint rt-solo-notice" id="viewerRtSoloNotice" hidden>공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요. 혼자 쓰는 노트는 일반 편집을 이용해 주세요.</p>
             <p class="inline-hint" id="viewerPermHint" hidden></p>
 
             <div class="share-section" id="shareSection" hidden>
@@ -204,12 +215,19 @@
               <button class="btn-glass-danger btn-sm" id="btnRtEnd">실시간 편집 종료 및 기록 저장</button>
             </div>
             <div class="editor-head">
-              <label for="editTitle">제목</label>
+              <div class="editor-head-top">
+                <label for="editTitle">제목</label>
+                <button type="button" class="btn-glass btn-sm" id="btnToggleSingleMode">통으로 쓰기 (섹션 해제)</button>
+              </div>
               <input type="text" id="editTitle" placeholder="노트 제목" maxlength="200">
             </div>
-            <div class="editor-block">
+            <div class="editor-block" id="editSectionsBlock">
               <div class="editor-block-head"><h3>섹션</h3><button class="btn-glass btn-sm" id="btnAddSection">＋ 섹션 추가</button></div>
               <div id="editSections" class="edit-sections"></div>
+            </div>
+            <div class="editor-block" id="editSingleBlock" hidden>
+              <div class="editor-block-head"><h3>본문</h3><span class="muted-note" style="margin:0">섹션 구분 없이 통으로 쓰는 노트예요.</span></div>
+              <textarea id="editSingleBody" class="single-body" placeholder="내용을 자유롭게 적어 주세요." maxlength="20000"></textarea>
             </div>
             <div class="editor-block">
               <div class="editor-block-head"><h3>링크</h3><button class="btn-glass btn-sm" id="btnAddLink">＋ 링크 추가</button></div>
@@ -222,16 +240,14 @@
               <button class="btn-glass" id="btnCancelEdit">취소</button>
               <button class="btn-glass" id="btnRealtimeStartInEditor" hidden>실시간 편집 시작</button>
             </div>
+            <p class="inline-hint rt-solo-notice" id="editorRtSoloNotice" hidden>공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요. 혼자 쓰는 노트는 일반 편집을 이용해 주세요.</p>
           </div>
         </section>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    <span>Personal Note — jjy0205.site</span>
-    <span>관리자 승인 공유 · 실시간 협업 편집 · 모든 편집 기록 보관</span>
-  </footer>
+  <footer class="site-copyright">© 2026 Jeong Jae Yun. All rights reserved.</footer>
 </div>
 
 <!-- 차단/타임아웃 전체 오버레이 -->

@@ -154,7 +154,7 @@
       screenW: Math.round(sw), screenH: Math.round(sh),
       aspect: sh ? (sw / sh).toFixed(2) : '0.00',
       dpr: Math.round(dpr * 100) / 100,
-      ua: String(navigator.userAgent || '').slice(0, 380)
+      ua: String(navigator.userAgent || '').slice(0, 500)
     };
   };
   let ipPromise = null;
@@ -334,12 +334,58 @@
   N.contentFromNote = function (note) {
     return {
       title: (note && note.title) || '',
+      singleMode: !!(note && note.singleMode === true),
       sections: N.normalizeSections(note && note.sections).map((s) => Object.assign({}, s)),
       links: N.normalizeLinks(note && note.links).map((l) => Object.assign({}, l))
     };
   };
   N.contentFromSnapshot = function (snap) {
-    return { title: (snap && snap.title) || '', sections: N.normalizeSections(snap && snap.sections).map((s) => Object.assign({}, s)), links: N.normalizeLinks(snap && snap.links).map((l) => Object.assign({}, l)) };
+    return { title: (snap && snap.title) || '', singleMode: !!(snap && snap.singleMode === true), sections: N.normalizeSections(snap && snap.sections).map((s) => Object.assign({}, s)), links: N.normalizeLinks(snap && snap.links).map((l) => Object.assign({}, l)) };
+  };
+
+  /* ── 통노트(단일 본문) 모드 헬퍼 ─────────────────────────────────────── */
+  N.activeSectionsOf = function (content) {
+    return ((content && content.sections) || []).filter((s) => s && s.deleted !== true);
+  };
+  N.singleBodyText = function (content) {
+    const act = N.activeSectionsOf(content);
+    return act.length ? String(act[0].body || '') : '';
+  };
+  N.setSingleBodyText = function (content, body) {
+    const act = N.activeSectionsOf(content);
+    const text = String(body == null ? '' : body);
+    if (act.length) { act[0].body = text; return act[0]; }
+    const sec = { id: N.newId('s'), heading: '', body: text, deleted: false };
+    content.sections.push(sec);
+    return sec;
+  };
+  // 여러 섹션의 본문을 첫 번째 활성 섹션으로 합치고 나머지 활성 섹션은 소프트 삭제한다 (텍스트 유실 없음).
+  N.mergeSectionsToSingle = function (content, deletedBy) {
+    const act = N.activeSectionsOf(content);
+    const merged = act.map((s) => String(s.body || '').trim()).filter((t) => t !== '').join('\n\n');
+    if (!act.length) {
+      content.sections.push({ id: N.newId('s'), heading: '', body: merged, deleted: false });
+    } else {
+      act[0].body = merged;
+      for (let i = 1; i < act.length; i++) {
+        act[i].deleted = true;
+        act[i].deletedAt = N.SV();
+        act[i].deletedBy = deletedBy || '';
+      }
+    }
+    content.singleMode = true;
+    return content;
+  };
+  // 단일 본문을 Section 1 로 그대로 옮긴다.
+  N.splitSingleToSections = function (content) {
+    const act = N.activeSectionsOf(content);
+    if (!act.length) {
+      content.sections.push({ id: N.newId('s'), heading: '본문', body: '', deleted: false });
+    } else if (!String(act[0].heading || '').trim()) {
+      act[0].heading = '본문';
+    }
+    content.singleMode = false;
+    return content;
   };
   N.sectionsMap = function (arr) {
     const out = {};
@@ -361,7 +407,7 @@
   };
   N.snapshotFromContent = function (content, meta) {
     const c = content || { title: '', sections: [], links: [] };
-    const snap = { title: String(c.title || '').slice(0, 200), deleted: !!(meta && meta.deleted), sections: N.sectionsMap(c.sections), links: N.linksMap(c.links) };
+    const snap = { title: String(c.title || '').slice(0, 200), deleted: !!(meta && meta.deleted), singleMode: !!(c.singleMode === true), sections: N.sectionsMap(c.sections), links: N.linksMap(c.links) };
     if (Object.keys(snap.links).length === 0) delete snap.links;
     if (meta && typeof meta.revNumber === 'number') snap.revNumber = meta.revNumber;
     if (meta && meta.ownerUid) snap.ownerUid = meta.ownerUid;
@@ -369,7 +415,7 @@
     return snap;
   };
   N.snapshotOfNote = function (note) {
-    const snap = { title: note.title || '', deleted: note.deleted === true, sections: JSON.parse(JSON.stringify(note.sections || {})), revNumber: note.revNumber || 0 };
+    const snap = { title: note.title || '', deleted: note.deleted === true, singleMode: note.singleMode === true, sections: JSON.parse(JSON.stringify(note.sections || {})), revNumber: note.revNumber || 0 };
     if (note.links && Object.keys(note.links).length) snap.links = JSON.parse(JSON.stringify(note.links));
     if (note.ownerUid) snap.ownerUid = note.ownerUid;
     if (note.ownerEmail) snap.ownerEmail = note.ownerEmail;

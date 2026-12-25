@@ -102,7 +102,15 @@
     $('#svMeta').textContent = 'rev ' + (note.revNumber || 0) + ' · 수정 ' + N.fmt(note.updatedAt) + (note.locked ? ' · 🔒 관리자 잠금' : '');
     $('#svBadges').innerHTML = '<span class="badge badge-indigo">🌍 외부 공개</span> ' + N.permBadges(Object.assign({}, G.link.perms, { delete: false }));
     const c = N.contentFromNote(note);
-    $('#svSections').innerHTML = c.sections.filter((s) => s.deleted !== true).map((s) => '<div class="viewer-section"><h3>' + esc(s.heading || '제목 없음') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>').join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>';
+    if (c.singleMode === true) {
+      const act = N.activeSectionsOf(c);
+      const s0 = act[0];
+      $('#svSections').innerHTML = s0
+        ? '<div class="viewer-single-body" data-sid="' + esc(s0.id) + '"><p class="body">' + esc(s0.body || '') + '</p></div>'
+        : '<p class="muted-note">내용이 없어요.</p>';
+    } else {
+      $('#svSections').innerHTML = c.sections.filter((s) => s.deleted !== true).map((s) => '<div class="viewer-section"><h3>' + esc(s.heading || '제목 없음') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>').join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>';
+    }
     const links = c.links.filter((l) => l.deleted !== true);
     $('#svLinksWrap').hidden = links.length === 0;
     $('#svLinks').innerHTML = links.map((l) => N.validLinkUrl(l.url)
@@ -145,16 +153,44 @@
   function renderEditorInputs() {
     const c = activeContent(); if (!c) return;
     $('#svEditTitle').value = c.title || '';
-    $('#svEditSections').innerHTML = c.sections.map((s, i) =>
-      '<div class="edit-section" data-sid="' + esc(s.id) + '"><div class="row-top"><input type="text" class="gs-heading" data-sid="' + esc(s.id) + '" value="' + esc(s.heading || '') + '" maxlength="200">' +
-      '<div class="edit-row-actions"><button type="button" class="btn-glass btn-xs" data-gs-up="' + esc(s.id) + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn-glass btn-xs" data-gs-down="' + esc(s.id) + '"' + (i === c.sections.length - 1 ? ' disabled' : '') + '>↓</button></div></div>' +
-      '<textarea class="gs-body" data-sid="' + esc(s.id) + '" maxlength="20000">' + esc(s.body || '') + '</textarea></div>'
-    ).join('') || '<p class="muted-note">섹션이 없어요.</p>';
+    const single = c.singleMode === true;
+    const tbtn = $('#btnSvToggleSingle'); if (tbtn) tbtn.textContent = single ? '섹션으로 구분하기' : '통으로 쓰기 (섹션 해제)';
+    const secBlock = $('#svEditSectionsBlock'), singleBlock = $('#svEditSingleBlock');
+    if (secBlock) secBlock.hidden = single;
+    if (singleBlock) singleBlock.hidden = !single;
+    if (single) {
+      const ta = $('#svEditSingleBody'); if (ta) ta.value = N.singleBodyText(c);
+      const host = $('#svEditSections'); if (host) host.innerHTML = '';
+    } else {
+      $('#svEditSections').innerHTML = c.sections.map((s, i) =>
+        '<div class="edit-section" data-sid="' + esc(s.id) + '"><div class="row-top"><input type="text" class="gs-heading" data-sid="' + esc(s.id) + '" value="' + esc(s.heading || '') + '" maxlength="200">' +
+        '<div class="edit-row-actions"><button type="button" class="btn-glass btn-xs" data-gs-up="' + esc(s.id) + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn-glass btn-xs" data-gs-down="' + esc(s.id) + '"' + (i === c.sections.length - 1 ? ' disabled' : '') + '>↓</button></div></div>' +
+        '<textarea class="gs-body" data-sid="' + esc(s.id) + '" maxlength="20000">' + esc(s.body || '') + '</textarea></div>'
+      ).join('') || '<p class="muted-note">섹션이 없어요.</p>';
+    }
     $('#svEditLinks').innerHTML = c.links.map((l, i) =>
       '<div class="edit-link" data-lid="' + esc(l.id) + '"><div class="row-top"><input type="text" class="gl-label" data-lid="' + esc(l.id) + '" value="' + esc(l.label || '') + '" maxlength="120">' +
       '<div class="edit-row-actions"><button type="button" class="btn-glass btn-xs" data-gl-up="' + esc(l.id) + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn-glass btn-xs" data-gl-down="' + esc(l.id) + '"' + (i === c.links.length - 1 ? ' disabled' : '') + '>↓</button></div></div>' +
       '<input type="url" class="gl-url" data-lid="' + esc(l.id) + '" value="' + esc(l.url || '') + '" maxlength="2048"></div>'
     ).join('') || '<p class="muted-note">링크가 없어요.</p>';
+  }
+  function toggleSingleMode() {
+    const c = activeContent(); if (!c) return;
+    const single = c.singleMode === true;
+    if (!single) {
+      const act = N.activeSectionsOf(c);
+      const hasMultiple = act.length > 1 && act.some((s) => String(s.heading || '').trim() !== '' || String(s.body || '').trim() !== '');
+      if (hasMultiple && typeof window.confirm === 'function') {
+        if (!window.confirm('여러 섹션의 내용을 하나의 본문으로 합쳐요. 섹션 제목은 사라지고 본문만 이어 붙여져요. 계속할까요?')) return;
+      }
+      N.mergeSectionsToSingle(c, 'guest');
+      renderEditorInputs(); pushLiveSchedule();
+      N.toast('통으로 쓰기 모드로 바꿨어요.', 'success');
+    } else {
+      N.splitSingleToSections(c);
+      renderEditorInputs(); pushLiveSchedule();
+      N.toast('섹션으로 구분하기 모드로 바꿨어요.', 'success');
+    }
   }
   function activeContent() { return G.rt ? G.rt.liveContent : G.editContent; }
   function enterEdit() {
@@ -181,7 +217,7 @@
     const c = G.editContent; if (!c) return;
     const err = validate(c); if (err) { $('#svEditMsg').hidden = false; $('#svEditMsg').textContent = err; return; }
     const note = G.note || {};
-    const newNote = Object.assign({}, note, { title: String(c.title || '').slice(0, 200) || '제목 없는 노트', sections: N.sectionsMap(c.sections), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
+    const newNote = Object.assign({}, note, { title: String(c.title || '').slice(0, 200) || '제목 없는 노트', singleMode: c.singleMode === true, sections: N.sectionsMap(c.sections), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
     const lm = N.linksMap(c.links);
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
     delete newNote.deletedAt; delete newNote.deletedBy;
@@ -268,7 +304,7 @@
       const note = Object.assign({}, G.note || {});
       const draftNow = Object.assign({}, G.draft || rt.draft || {});
       const content = rt.liveContent;
-      const newNote = Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', sections: N.sectionsMap(content.sections), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
+      const newNote = Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true, sections: N.sectionsMap(content.sections), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
       const lm = N.linksMap(content.links);
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
@@ -317,6 +353,7 @@
     $('#btnSvSave').addEventListener('click', saveGuestEdit);
     $('#btnSvCancel').addEventListener('click', exitEdit);
     $('#btnSvRtEnd').addEventListener('click', () => endGuestRealtime('normal_end'));
+    $('#btnSvToggleSingle').addEventListener('click', toggleSingleMode);
     $('#btnSvAddSection').addEventListener('click', () => { const c = activeContent(); if (!c) return; c.sections.push({ id: N.newId('s'), heading: '', body: '', deleted: false }); renderEditorInputs(); pushLiveSchedule(); });
     $('#btnSvAddLink').addEventListener('click', () => { const c = activeContent(); if (!c) return; c.links.push({ id: N.newId('l'), label: '', url: 'https://', deleted: false }); renderEditorInputs(); pushLiveSchedule(); });
     document.addEventListener('click', (e) => {
@@ -333,6 +370,7 @@
     document.addEventListener('input', (e) => {
       const c = activeContent(); if (!c) return;
       const el = e.target;
+      if (el.id === 'svEditSingleBody') { N.setSingleBodyText(c, el.value); pushLiveSchedule(); return; }
       if (el.id === 'svEditTitle') { c.title = el.value; pushLiveSchedule(); return; }
       if (el.classList.contains('gs-heading')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.heading = el.value; pushLiveSchedule(); } return; }
       if (el.classList.contains('gs-body')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.body = el.value; pushLiveSchedule(); } return; }

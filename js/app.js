@@ -11,7 +11,7 @@
     user: null, uid: '', email: '', role: 'user', perms: null, profile: null,
     settings: {}, moderation: {}, ipChecked: false, ipBlock: null,
     status: 'loading',
-    ownIndex: {}, inbox: {}, notes: {}, sharesByNote: {}, myShares: {}, drafts: {}, presence: {},
+    ownIndex: {}, inbox: {}, notes: {}, sharesByNote: {}, myShares: {}, drafts: {}, presence: {}, publicLinks: {}, publicLinkP: {},
     noteL: {}, shareL: {}, myShareL: {}, draftL: {}, presL: {},
     tab: 'mine', currentNoteId: null,
     editing: false, editContent: null,
@@ -39,6 +39,46 @@
     ['viewLoading', 'viewConfig', 'viewAuth', 'viewPending', 'viewRejected', 'viewWorkspace'].forEach((id) => {
       const el = document.getElementById(id); if (el) el.hidden = (id !== viewId);
     });
+    if (viewId !== 'viewLoading') clearLoadingTimer();
+  }
+
+  /* ── 로딩 실패/재시도 UI (무한 스피너 방지: 오류 즉시 표시 + 6초 안전 타임아웃) ── */
+  const LOADING_TIMEOUT_MS = 6000;
+  const RT_SOLO_MSG = '공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요. 혼자 쓰는 노트는 일반 편집을 이용해 주세요.';
+  let loadingTimer = null;
+  function clearLoadingTimer() { if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; } }
+  function setLoadingNormal() {
+    const sp = $('#loadingSpinner'), tx = $('#loadingText'), box = $('#loadingError');
+    if (sp) sp.hidden = false; if (tx) tx.hidden = false; if (box) box.hidden = true;
+  }
+  function startLoadingTimer() {
+    clearLoadingTimer();
+    loadingTimer = setTimeout(() => {
+      loadingTimer = null;
+      if (S.user && S.status === 'loading' && !S.profile) showLoadingError({ code: 'TIMEOUT' });
+    }, LOADING_TIMEOUT_MS);
+  }
+  function loadingErrorInfo(err) {
+    const code = err && err.code ? String(err.code) : 'UNKNOWN';
+    const map = {
+      'PERMISSION_DENIED': '내 프로필 정보를 저장하거나 불러올 권한이 없어요. Firebase Realtime Database 규칙에 최신 database.rules.json 이 게시되어 있는지 확인해 주세요.',
+      'auth/network-request-failed': '네트워크 연결이 원활하지 않아요. 연결을 확인한 뒤 다시 시도해 주세요.',
+      'TIMEOUT': '사용자 정보를 불러오는 데 6초 이상 걸리고 있어요. 네트워크 연결과 Firebase 규칙 설정을 확인해 주세요.'
+    };
+    const msg = map[code] || ('노트를 불러오는 중 문제가 생겼어요. 다시 시도하거나 로그아웃해 주세요.' + (err && err.message ? ' (' + String(err.message).slice(0, 120) + ')' : ''));
+    return { code: code, msg: msg };
+  }
+  function showLoadingError(err) {
+    clearLoadingTimer();
+    if (S.user) { S.status = 'loading'; gateKey = 'loading'; }
+    const info = loadingErrorInfo(err);
+    if (S.user) show('viewLoading');
+    const sp = $('#loadingSpinner'), tx = $('#loadingText'), box = $('#loadingError');
+    if (sp) sp.hidden = true; if (tx) tx.hidden = true;
+    if (!box) return;
+    $('#loadingErrorMsg').textContent = info.msg;
+    $('#loadingErrorCode').textContent = '오류 코드: ' + info.code;
+    box.hidden = false;
   }
 
   /* ── 인증 ────────────────────────────────────────────────────────────── */
@@ -94,10 +134,11 @@
   }
 
   /* ── 프로필 보장(가입 승인제 + 자동 승인 + 관리자 본인 승인) ─────────── */
-  // onAuthStateChanged 와 가입 제출이 거의 동시에 호출하므로 in-flight 를 공유해 한 번만 쓴다
+  // onAuthStateChanged 와 가입 제출이 거의 동시에 호출하므로 in-flight 를 공유해 한 번만 쓴다.
+  // ⚠ 오류를 절대 삼키지 않는다 — 실패 시 onAuth 가 로딩 오류/재시도 UI 를 보여 준다.
   let ensurePromise = null;
   function ensureProfile(opts) {
-    if (!ensurePromise) ensurePromise = ensureProfileInner(opts).catch(() => {}).finally(() => { ensurePromise = null; });
+    if (!ensurePromise) ensurePromise = ensureProfileInner(opts).finally(() => { ensurePromise = null; });
     return ensurePromise;
   }
   async function ensureProfileInner(opts) {
@@ -115,7 +156,6 @@
     S.pendingDisplayName = '';
     const now = N.SV();
     const rec = { email: email, displayName: displayName, createdAt: now, updatedAt: now, deleted: false };
-    const multi = {};
     let isPending = false;
     if (role === 'admin') {
       rec.status = 'approved'; rec.approvedBy = uid; rec.approvedByEmail = email; rec.approvedAt = now; rec.selfApproved = true; rec.autoApproved = false;
@@ -124,45 +164,71 @@
     } else {
       rec.status = 'pending'; isPending = true;
     }
-    multi['users/' + uid] = rec;
-    const key = N.encodeEmailKey(email);
-    const dir = { email: email, emailLower: email.toLowerCase(), displayName: displayName, createdAt: now, updatedAt: now };
-    multi['userDirectory/' + uid] = dir;
-    if (key) {
-      try { const ex = await userRef('emailIndex/' + key).once('value'); if (!ex.exists()) multi['emailIndex/' + key] = { uid: uid, email: email, createdAt: now }; } catch (_) {}
-    }
+    // 1) 필수 프로필 생성만 먼저 원자적으로 쓴다. 이 단계가 성공하면 로딩 화면에서 반드시 벗어난다.
+    //    (예전에는 emailIndex·accessLogs 까지 한 update(multi) 에 묶여 하나만 규칙에 걸려도 통째로 실패 → 무한 로딩)
+    const required = {};
+    required['users/' + uid] = rec;
+    required['userDirectory/' + uid] = { email: email, emailLower: email.toLowerCase(), displayName: displayName, createdAt: now, updatedAt: now };
     if (isPending) {
-      multi['signupPending/' + uid] = { email: email, displayName: displayName, status: 'pending', createdAt: now, updatedAt: now, deleted: false };
-      multi['signupQueue/' + uid] = true;
+      required['signupPending/' + uid] = { email: email, displayName: displayName, status: 'pending', createdAt: now, updatedAt: now, deleted: false };
+      required['signupQueue/' + uid] = true;
     }
-    const lk = N.pushKey('accessLogs');
-    const ip = await N.getIp();
-    const si = N.screenInfo();
-    multi['accessLogs/' + lk] = { event: 'auth.signup', uid: uid, email: email, role: role, path: '/', ts: now, screenW: si.screenW, screenH: si.screenH, aspect: si.aspect, dpr: si.dpr, ua: si.ua, ip: ip || '', deleted: false };
-    await userRef('').update(multi);
+    await userRef('').update(required);
+    // 2) 이메일 검색 인덱스 — 부가 기능이므로 실패해도 로그인/로딩을 막지 않는다.
+    const key = N.encodeEmailKey(email);
+    if (key) {
+      try {
+        const ex = await userRef('emailIndex/' + key).once('value');
+        if (!ex.exists()) await userRef('emailIndex/' + key).set({ uid: uid, email: email, createdAt: N.SV() });
+      } catch (e) { console.warn('[note] emailIndex skipped:', e && (e.code || e.message)); }
+    }
+    // 3) 접속 로그 — 부가 기록이므로 실패해도 로그인/로딩을 막지 않는다.
+    try {
+      const ip = await N.getIp();
+      const si = N.screenInfo();
+      const lk = N.pushKey('accessLogs');
+      await userRef('accessLogs/' + lk).set({
+        event: 'auth.signup', uid: uid, email: email, role: role, path: '/', ts: N.SV(),
+        screenW: si.screenW, screenH: si.screenH, aspect: si.aspect, dpr: si.dpr, ua: si.ua, ip: ip || '', deleted: false
+      });
+    } catch (e) { console.warn('[note] accessLog skipped:', e && (e.code || e.message)); }
     if (role === 'admin') {
-      await N.logAdmin('signup.admin_self_approve', { targetUid: uid, targetEmail: email, detail: '관리자 본인 승인(가입 승인 우회)', selfApproved: true });
+      try { await N.logAdmin('signup.admin_self_approve', { targetUid: uid, targetEmail: email, detail: '관리자 본인 승인(가입 승인 우회)', selfApproved: true }); } catch (e) { console.warn('[note] adminLog skipped:', e && (e.code || e.message)); }
     }
   }
 
   /* ── 로그인 상태 처리 ────────────────────────────────────────────────── */
   async function onAuth(user) {
     detachAll();
+    clearLoadingTimer(); setLoadingNormal();
     if (!user) {
-      S.user = null; S.uid = ''; S.email = ''; S.status = 'auth';
+      S.user = null; S.uid = ''; S.email = ''; S.status = 'auth'; S.role = 'user';
       N.ctx = { uid: '', email: '', role: 'user', perms: null, profile: null, settings: {}, moderation: {} };
       $('#userBar').hidden = true; show('viewAuth'); setAuthMode('login'); $('#authEmail').value = ''; $('#authPassword').value = ''; return;
     }
     S.user = user; S.uid = user.uid; S.email = user.email || '';
+    S.profile = null; N.ctx.profile = null;
     N.ctx.uid = S.uid; N.ctx.email = S.email;
-    try { await ensureProfile({ isSignup: false }); } catch (e) { console.warn('[note] ensureProfile', e && e.message); }
     $('#userBar').hidden = false;
     $('#userEmail').textContent = S.email;
+    S.status = 'loading'; gateKey = 'loading'; show('viewLoading'); startLoadingTimer();
+    try { await ensureProfile({ isSignup: false }); } catch (e) {
+      console.warn('[note] ensureProfile failed:', e && e.code, e && e.message);
+      if (S.user && S.uid === user.uid) showLoadingError(e);
+      return;
+    }
+    if (!S.user || S.uid !== user.uid) return;
     $('#roleBadge').textContent = N.ROLE_LABEL[S.role] || S.role;
     $('#roleBadge').className = 'role-badge role-' + S.role;
     $('#btnAdminPanel').hidden = (S.role !== 'admin');
-    S.status = 'loading'; show('viewLoading');
     bindLive();
+  }
+  async function retryLoading() {
+    const user = auth.currentUser;
+    if (!user) { show('viewAuth'); return; }
+    ensurePromise = null;
+    setLoadingNormal();
+    await onAuth(user);
   }
 
   function detachAll() {
@@ -175,6 +241,7 @@
     Object.keys(S.presL).forEach((id) => { try { userRef('realtimePresence/' + id).off('value', S.presL[id]); } catch (_) {} });
     S.noteL = {}; S.shareL = {}; S.myShareL = {}; S.draftL = {}; S.presL = {};
     S.ownIndex = {}; S.inbox = {}; S.notes = {}; S.sharesByNote = {}; S.myShares = {}; S.drafts = {}; S.presence = {};
+    S.publicLinks = {}; S.publicLinkP = {};
     S.pendingLimit = null;
     if (S.rtTimer) { clearInterval(S.rtTimer); S.rtTimer = null; }
     S.rt = null; S.editing = false; S.editContent = null; S.currentNoteId = null;
@@ -194,7 +261,16 @@
     });
     add(userRef('permissions'), 'value', (s) => { S.perms = s.exists() ? s.val() : null; N.ctx.perms = S.perms; afterContextChange(); });
     add(userRef('settings'), 'value', (s) => { S.settings = s.exists() ? (s.val() || {}) : {}; N.ctx.settings = S.settings; afterContextChange(); });
-    add(userRef('users/' + S.uid), 'value', (s) => { S.profile = s.exists() ? s.val() : null; N.ctx.profile = S.profile; applyGate(); });
+    // users/{uid} 리스너: 거부/오류도 절대 무시하지 않고 로딩 오류 상태로 보여 준다.
+    {
+      const ucb = (s) => { S.profile = s.exists() ? s.val() : null; N.ctx.profile = S.profile; applyGate(); };
+      const uerr = (err) => {
+        console.warn('[note] listener denied: users', err && err.code ? err.code : '');
+        if (S.user) showLoadingError(err && err.code ? err : { code: 'PERMISSION_DENIED', message: err && err.message });
+      };
+      userRef('users/' + S.uid).on('value', ucb, uerr);
+      S.unsubs.push(() => { try { userRef('users/' + S.uid).off('value', ucb); } catch (_) {} });
+    }
     // 제재 필드(본인 읽기 허용 필드만)
     ['banned', 'banReason', 'banUntil', 'timeoutUntil', 'timeoutReason', 'maxNotesOverride', 'realtimeLimitsOverride'].forEach((f) => {
       add(userRef('userModeration/' + S.uid + '/' + f), 'value', (s) => { S.moderation[f] = s.exists() ? s.val() : null; N.ctx.moderation = S.moderation; afterContextChange(); });
@@ -230,6 +306,7 @@
     else if (st === 'rejected') key = 'rejected';
     else key = 'workspace';
     updateModerationOverlay();
+    if (key !== 'loading') clearLoadingTimer();
     if (key === gateKey && S.status === key) return;
     const prev = gateKey; gateKey = key; S.status = key;
     if (key === 'pending') { $('#pendingEmail').textContent = S.email; show('viewPending'); }
@@ -284,7 +361,12 @@
   }
   function subscribeSharesAll(id) {
     if (S.shareL[id]) return;
-    const cb = (s) => { S.sharesByNote[id] = s.exists() ? (s.val() || {}) : {}; if (S.currentNoteId === id) renderShareSection(); };
+    const cb = (s) => {
+      S.sharesByNote[id] = s.exists() ? (s.val() || {}) : {};
+      if (S.currentNoteId === id) {
+        if (!S.editing && !S.rt) renderViewer(); else { renderShareSection(); updateRealtimeUi(); }
+      }
+    };
     S.shareL[id] = cb;
     userRef('noteShares/' + id).on('value', cb, (err) => { console.warn('[note] shares read denied:', err && err.code ? err.code : ''); });
   }
@@ -310,6 +392,8 @@
     if (S.currentNoteId === id) {
       if (S.editing || S.rt) { /* 편집 중에는 편집본 유지 */ }
       else renderViewer();
+      const n = S.notes[id];
+      if (n && n.publicSlug) ensurePublicLink(String(n.publicSlug)).then(() => { if (S.currentNoteId === id && !S.editing && !S.rt) updateRealtimeUi(); });
     }
     // 노트 데이터가 도착하면 인덱스만 먼저 온 경우에도 목록/개수를 항상 다시 그린다
     renderNoteList();
@@ -328,6 +412,52 @@
     }
     if (S.currentNoteId === noteId && !S.rt) updateRealtimeUi();
     renderNoteList();
+  }
+
+  /* ── 실시간 협업 가능 여부 (공유된 노트만 · 관리자 예외) ─────────────── */
+  function activeCollaborators(noteId) {
+    const note = S.notes[noteId]; const out = [];
+    const shares = S.sharesByNote[noteId] || {};
+    Object.keys(shares).forEach((uid) => {
+      const r = shares[uid] || {};
+      if (note && uid === note.ownerUid) return;
+      if (r.status === 'accepted' && r.deleted !== true && (r.forced === true || r.adminApproved === true)) out.push(uid);
+    });
+    const mine = S.myShares[noteId];
+    if (mine && note && note.ownerUid !== S.uid && mine.status === 'accepted' && mine.deleted !== true && (mine.forced === true || mine.adminApproved === true)) {
+      if (out.indexOf(S.uid) < 0) out.push(S.uid);
+    }
+    return out;
+  }
+  function publicLinkRealtimeActive(noteId) {
+    const note = noteId ? S.notes[noteId] : curNote();
+    if (!note || !note.publicSlug) return false;
+    const pl = S.publicLinks[String(note.publicSlug)];
+    if (!pl) return false;
+    if (pl.active !== true || pl.deleted === true) return false;
+    if (pl.noteId !== noteId) return false;
+    if (typeof pl.expiresAt === 'number' && pl.expiresAt > 0 && pl.expiresAt <= Date.now()) return false;
+    return !!(pl.perms && pl.perms.realtime === true);
+  }
+  function noteHasRtAccess(noteId) {
+    if (isAdmin()) return true;
+    return activeCollaborators(noteId).length > 0 || publicLinkRealtimeActive(noteId);
+  }
+  function pickProofUid(noteId) {
+    const list = activeCollaborators(noteId);
+    if (!list.length) return null;
+    return list.indexOf(S.uid) >= 0 ? S.uid : list[0];
+  }
+  function ensurePublicLink(slug) {
+    if (!slug) return Promise.resolve(null);
+    if (Object.prototype.hasOwnProperty.call(S.publicLinks, slug)) return Promise.resolve(S.publicLinks[slug]);
+    if (!S.publicLinkP[slug]) {
+      S.publicLinkP[slug] = userRef('publicLinks/' + slug).once('value').then((s) => {
+        S.publicLinks[slug] = s.exists() ? s.val() : null;
+        return S.publicLinks[slug];
+      }).catch(() => { S.publicLinks[slug] = null; return null; });
+    }
+    return S.publicLinkP[slug];
   }
 
   /* ── 공유/권한 계산 ──────────────────────────────────────────────────── */
@@ -363,6 +493,8 @@
     }
     if (out.locked) { out.canEdit = false; out.canRealtime = false; out.canDelete = false; }
     if (note.deleted === true) { out.canEdit = false; out.canRealtime = false; }
+    // 일반 사용자는 혼자 쓰는 노트(활성 협업자·실시간 공개 링크 없음)에서 실시간 편집을 열 수 없다 (관리자 예외)
+    out.rtSoloBlocked = !!(out.canRealtime && !isAdmin() && !out.locked && note.deleted !== true && !noteHasRtAccess(noteId));
     return out;
   }
 
@@ -453,6 +585,7 @@
         '<span class="note-card-meta">' +
           (isShared ? '<span class="badge badge-slate">공유받음</span>' : '') +
           (forced ? '<span class="badge badge-violet">강제 공유</span>' : '') +
+          (n.singleMode === true ? '<span class="badge badge-slate">통으로 쓰기</span>' : '') +
           (n.locked ? '<span class="badge badge-red">🔒 잠김</span>' : '') +
           (d && d.active ? '<span class="badge badge-amber">실시간 편집 중</span>' : '') +
           '<span>섹션 ' + secCount + ' · 링크 ' + lnCount + '</span><span>' + esc(N.fmt(n.updatedAt)) + '</span>' +
@@ -494,9 +627,18 @@
     const rtActive = !!(d && d.active === true);
     $('#viewerRtBadge').hidden = !rtActive;
     $('#viewerMeta').textContent = (caps.isOwner ? '내 노트' : '공유받은 노트 · 소유자 ' + note.ownerUid) + ' · rev ' + note.revNumber + ' · 수정 ' + N.fmt(note.updatedAt);
-    const body = content.sections.filter((s) => s.deleted !== true).map((s) =>
-      '<div class="viewer-section" data-sid="' + esc(s.id) + '"><h3>' + esc(s.heading || '제목 없음') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>'
-    ).join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>';
+    let body;
+    if (content.singleMode === true) {
+      const act = N.activeSectionsOf(content);
+      const s0 = act[0];
+      body = s0
+        ? '<div class="viewer-single-body" data-sid="' + esc(s0.id) + '"><p class="body">' + esc(s0.body || '') + '</p></div>'
+        : '<p class="muted-note">내용이 없어요. ‘편집’에서 본문을 적어 보세요.</p>';
+    } else {
+      body = content.sections.filter((s) => s.deleted !== true).map((s) =>
+        '<div class="viewer-section" data-sid="' + esc(s.id) + '"><h3>' + esc(s.heading || '제목 없음') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>'
+      ).join('') || '<p class="muted-note">표시할 섹션이 없어요.</p>';
+    }
     $('#viewerSections').innerHTML = body;
     const links = content.links.filter((l) => l.deleted !== true);
     $('#viewerLinksWrap').hidden = links.length === 0;
@@ -540,11 +682,26 @@
     const d = S.drafts[id]; const rtActive = !!(d && d.active === true);
     const caps = noteCaps(id);
     const rt = !!S.rt;
+    const blocked = caps.rtSoloBlocked === true;
+    const hiddenByState = note.locked === true || note.deleted === true;
     const inEditor = $('#btnRealtimeStartInEditor');
-    if (inEditor) inEditor.hidden = rt || !caps.canRealtime || note.locked === true || note.deleted === true;
+    if (inEditor) {
+      inEditor.hidden = rt || !caps.canRealtime || hiddenByState;
+      inEditor.disabled = !inEditor.hidden && blocked;
+      inEditor.title = blocked ? RT_SOLO_MSG : '';
+    }
+    const soloEditor = $('#editorRtSoloNotice');
+    if (soloEditor) soloEditor.hidden = !(blocked && !rt && caps.canRealtime && !hiddenByState && !$('#noteEditor').hidden);
     const joinBtn = $('#btnJoinRealtime'); if (joinBtn) joinBtn.hidden = !(rtActive && caps.canRealtime && !rt && note.locked !== true);
     const banner = $('#viewerRtBanner'); if (banner) banner.hidden = !(rtActive && !rt);
-    const rtStart = $('#btnRealtimeStart'); if (rtStart) rtStart.hidden = !caps.canRealtime || rt || rtActive || note.locked === true || note.deleted === true;
+    const rtStart = $('#btnRealtimeStart');
+    if (rtStart) {
+      rtStart.hidden = !caps.canRealtime || rt || rtActive || hiddenByState;
+      rtStart.disabled = !rtStart.hidden && blocked;
+      rtStart.title = blocked ? RT_SOLO_MSG : '';
+    }
+    const soloView = $('#viewerRtSoloNotice');
+    if (soloView) soloView.hidden = !(blocked && !rt && !rtActive && !hiddenByState && !$('#noteViewer').hidden);
     const rtBadge = $('#viewerRtBadge'); if (rtBadge) rtBadge.hidden = !rtActive;
     const tb = $('#rtToolbar'); if (tb) tb.hidden = !rt;
     updateRtCountdown();
@@ -609,11 +766,41 @@
     if (!c) return;
     $('#noteEmpty').hidden = true; $('#noteViewer').hidden = true; $('#noteEditor').hidden = false;
     $('#rtToolbar').hidden = !rtMode;
-    $('#btnRealtimeStartInEditor').hidden = rtMode || !noteCaps(S.currentNoteId).canRealtime;
+    const single = c.singleMode === true;
     $('#editTitle').value = c.title || '';
-    renderEditSections(c);
+    const toggleBtn = $('#btnToggleSingleMode');
+    if (toggleBtn) toggleBtn.textContent = single ? '섹션으로 구분하기' : '통으로 쓰기 (섹션 해제)';
+    const secBlock = $('#editSectionsBlock'), singleBlock = $('#editSingleBlock');
+    if (secBlock) secBlock.hidden = single;
+    if (singleBlock) singleBlock.hidden = !single;
+    if (single) {
+      const ta = $('#editSingleBody'); if (ta) ta.value = N.singleBodyText(c);
+      const host = $('#editSections'); if (host) host.innerHTML = '';
+    } else {
+      renderEditSections(c);
+    }
     renderEditLinks(c);
-    if (rtMode) { renderPresence(); updateRtCountdown(); }
+    updateRealtimeUi();
+  }
+  function toggleSingleMode() {
+    const c = activeContent(); if (!c) return;
+    const single = c.singleMode === true;
+    if (!single) {
+      const act = N.activeSectionsOf(c);
+      const hasMultiple = act.length > 1 && act.some((s) => String(s.heading || '').trim() !== '' || String(s.body || '').trim() !== '');
+      if (hasMultiple && typeof window.confirm === 'function') {
+        if (!window.confirm('여러 섹션의 내용을 하나의 본문으로 합쳐요. 섹션 제목은 사라지고 본문만 이어 붙여져요. 계속할까요?')) return;
+      }
+      N.mergeSectionsToSingle(c, S.uid || 'guest');
+      if (S.rt) touchLive();
+      renderEditor();
+      N.toast('통으로 쓰기 모드로 바꿨어요.', 'success');
+    } else {
+      N.splitSingleToSections(c);
+      if (S.rt) touchLive();
+      renderEditor();
+      N.toast('섹션으로 구분하기 모드로 바꿨어요.', 'success');
+    }
   }
   function renderEditSections(c) {
     const host = $('#editSections');
@@ -706,9 +893,12 @@
 
   async function startRealtime() {
     const note = curNote(); if (!note) return;
-    const caps = noteCaps(S.currentNoteId);
-    if (!caps.canRealtime) { N.toast('실시간 편집 권한이 없어요.', 'error'); return; }
     const id = S.currentNoteId;
+    const caps = noteCaps(id);
+    if (!caps.canRealtime) { N.toast('실시간 편집 권한이 없어요.', 'error'); return; }
+    // 공개 링크 실시간 권한은 publicLinks/{slug} 를 읽어서 확인한다 (비동기)
+    if (note.publicSlug) { try { await ensurePublicLink(String(note.publicSlug)); } catch (_) {} }
+    if (!isAdmin() && !noteHasRtAccess(id)) { N.toast(RT_SOLO_MSG, 'error', 6000); return; }
     const d = S.drafts[id];
     if (d && d.active === true) { await joinRealtime(); return; }
     const q = await checkRealtimeQuota();
@@ -725,6 +915,11 @@
       live: liveSnap, liveUpdatedAt: N.SV(), liveUpdatedBy: S.uid,
       participants: { [S.uid]: { email: S.email, role: S.role, joinedAt: N.SV() } }
     };
+    // 일반 사용자는 공유된 노트임을 증명하는 proofUid(수락된 협업자 UID)를 함께 쓴다. 관리자는 예외.
+    if (!isAdmin()) {
+      const proofUid = pickProofUid(id);
+      if (proofUid) draft.proofUid = proofUid;
+    }
     if (expiresAt > 0) { draft.maxDurationMs = maxDurationMs; draft.expiresAt = expiresAt; }
     try {
       await userRef('realtimeDrafts/' + id).set(draft);
@@ -789,6 +984,7 @@
       const content = rt.liveContent;
       const newNote = Object.assign({}, note, {
         title: String(content.title || '').slice(0, 200),
+        singleMode: content.singleMode === true,
         sections: N.sectionsMap(content.sections),
         revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1,
         updatedAt: N.SV(), updatedBy: S.uid, deleted: false
@@ -865,6 +1061,7 @@
     const c = S.editContent;
     const newNote = Object.assign({}, note, {
       title: String(c.title || '').slice(0, 200) || '제목 없는 노트',
+      singleMode: c.singleMode === true,
       sections: N.sectionsMap(c.sections),
       revNumber: (note.revNumber || 0) + 1,
       updatedAt: N.SV(), updatedBy: S.uid
@@ -897,7 +1094,7 @@
     }
     const id = N.newId('n'); const secId = N.newId('s');
     const note = {
-      ownerUid: S.uid, ownerEmail: S.email, title: '새 노트',
+      ownerUid: S.uid, ownerEmail: S.email, title: '새 노트', singleMode: false,
       sections: { [secId]: { id: secId, heading: '제목 없는 섹션', body: '', order: 0, deleted: false } },
       revNumber: 1, createdAt: N.SV(), updatedAt: N.SV(), createdBy: S.uid, updatedBy: S.uid, deleted: false
     };
@@ -1178,6 +1375,9 @@
     });
     $('#btnSaveNote').addEventListener('click', saveEdit);
     $('#btnCancelEdit').addEventListener('click', () => { S.editing = false; S.editContent = null; setEditMsg(''); renderViewer(); });
+    $('#btnToggleSingleMode').addEventListener('click', toggleSingleMode);
+    $('#btnLoadingRetry').addEventListener('click', retryLoading);
+    $('#btnLoadingLogout').addEventListener('click', async () => { try { await auth.signOut(); } catch (_) {} });
     $('#btnRtEnd').addEventListener('click', () => endRealtime('normal_end'));
     $('#btnAdminHistory').addEventListener('click', openAdminHistory);
 
@@ -1208,6 +1408,7 @@
     document.addEventListener('input', (e) => {
       const c = activeContent(); if (!c) return;
       const el = e.target;
+      if (el.id === 'editSingleBody') { N.setSingleBodyText(c, el.value); touchLive(); return; }
       if (el.id === 'editTitle') { c.title = el.value; touchLive(); return; }
       if (el.classList.contains('sec-heading')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.heading = el.value; touchLive(); } return; }
       if (el.classList.contains('sec-body')) { const s = c.sections.find((x) => x.id === el.dataset.sid); if (s) { s.body = el.value; touchLive(); } return; }
@@ -1228,6 +1429,7 @@
     const note = S.notes[id];
     if (note && (note.ownerUid === S.uid || isAdmin())) subscribeSharesAll(id);
     if (note && note.ownerUid !== S.uid) subscribeMyShare(id);
+    if (note && note.publicSlug) ensurePublicLink(String(note.publicSlug)).then(() => { if (S.currentNoteId === id) { if (!S.editing && !S.rt) renderViewer(); else updateRealtimeUi(); } });
     renderAll();
     N.logAccess('note.open', { noteId: id });
   }

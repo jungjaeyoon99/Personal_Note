@@ -74,33 +74,88 @@
   }
 
   /* ════════════════════════════ INIT ════════════════════════════════════ */
+  let adminBootTimer = null;
+  const ADMIN_BOOT_TIMEOUT_MS = 6000;
+  function clearAdminBootTimer() { if (adminBootTimer) { clearTimeout(adminBootTimer); adminBootTimer = null; } }
+  function setAdminLoadingNormal() {
+    const sp = $('#adminLoadingSpinner'), tx = $('#adminLoadingText'), box = $('#adminLoadingError');
+    if (sp) sp.hidden = false; if (tx) tx.hidden = false; if (box) box.hidden = true;
+  }
+  function adminLoadingErrorInfo(err) {
+    const code = err && err.code ? String(err.code) : 'UNKNOWN';
+    const map = {
+      'PERMISSION_DENIED': '관리자 권한을 확인하지 못했어요. Firebase Realtime Database 규칙에 최신 database.rules.json 이 게시되어 있는지 확인해 주세요.',
+      'auth/network-request-failed': '네트워크 연결이 원활하지 않아요. 연결을 확인한 뒤 다시 시도해 주세요.',
+      'TIMEOUT': '관리자 정보를 불러오는 데 6초 이상 걸리고 있어요. 네트워크 연결과 Firebase 규칙 설정을 확인해 주세요.'
+    };
+    const msg = map[code] || ('관리자 패널을 불러오는 중 문제가 생겼어요. 다시 시도하거나 로그아웃해 주세요.' + (err && err.message ? ' (' + String(err.message).slice(0, 120) + ')' : ''));
+    return { code: code, msg: msg };
+  }
+  function showAdminLoadingError(err) {
+    clearAdminBootTimer();
+    const info = adminLoadingErrorInfo(err);
+    $('#viewLoading').hidden = false; $('#adminMain').hidden = true; $('#adminDenied').hidden = true;
+    const sp = $('#adminLoadingSpinner'), tx = $('#adminLoadingText'), box = $('#adminLoadingError');
+    if (sp) sp.hidden = true; if (tx) tx.hidden = true;
+    if (!box) return;
+    $('#adminLoadingErrorMsg').textContent = info.msg;
+    $('#adminLoadingErrorCode').textContent = '오류 코드: ' + info.code;
+    box.hidden = false;
+  }
   function init() {
     bindStatic();
     if (!N.initFirebase()) { $('#viewLoading').hidden = true; $('#viewConfig').hidden = false; return; }
     db = N.db(); auth = firebase.auth();
     auth.onAuthStateChanged(onAuth);
   }
+  async function retryAdminBoot() {
+    const user = auth.currentUser;
+    if (!user) { showDenied('로그인 필요'); return; }
+    setAdminLoadingNormal();
+    await onAuth(user);
+  }
   async function onAuth(user) {
+    clearAdminBootTimer();
     if (!user) { $('#viewLoading').hidden = true; $('#userBar').hidden = true; showDenied('로그인 필요'); return; }
     A.uid = user.uid; A.email = user.email || '';
     N.ctx.uid = A.uid; N.ctx.email = A.email;
     $('#userBar').hidden = false; $('#userEmail').textContent = A.email;
+    setAdminLoadingNormal();
+    $('#viewLoading').hidden = false; $('#adminMain').hidden = true; $('#adminDenied').hidden = true;
+    adminBootTimer = setTimeout(() => {
+      adminBootTimer = null;
+      if ($('#viewLoading').hidden === false && $('#adminMain').hidden === true && $('#adminLoadingError').hidden === true) showAdminLoadingError({ code: 'TIMEOUT' });
+    }, ADMIN_BOOT_TIMEOUT_MS);
     let role = 'user';
-    try { const s = await db.ref('roles/' + user.uid).once('value'); role = s.exists() ? s.val() : 'user'; } catch (_) {}
+    try { const s = await db.ref('roles/' + user.uid).once('value'); role = s.exists() ? s.val() : 'user'; }
+    catch (e) {
+      console.warn('[admin] role read failed', e && e.code);
+      showAdminLoadingError(e && e.code ? e : { code: 'PERMISSION_DENIED', message: e && e.message });
+      return;
+    }
     A.role = role; N.ctx.role = role;
-    if (role !== 'admin') { showDenied(role); return; }
+    if (role !== 'admin') { clearAdminBootTimer(); showDenied(role); return; }
+    clearAdminBootTimer();
     $('#viewLoading').hidden = true;
     $('#adminMain').hidden = false;
-    // 전체 데이터 구독 (전부 ADMIN 전용 읽기)
+    // 전체 데이터 구독 (전부 ADMIN 전용 읽기) — 첫 읽기가 규칙 오류로 거부되면 멈추지 않고 오류/재시도 화면을 보여 준다
     const nodes = ['roles', 'users', 'signupPending', 'signupQueue', 'userDirectory', 'settings', 'notes', 'noteHistory', 'noteShares', 'userShareInbox', 'realtimeDrafts', 'realtimePresence', 'adminLogs', 'accessLogs', 'userModeration', 'limitRequests', 'ipBans', 'userNotes', 'publicLinks'];
+    let firstReadFailed = false;
     nodes.forEach((name) => {
-      db.ref(name).on('value', (s) => { A.d[name] = s.exists() ? (s.val() || {}) : {}; scheduleRender(); }, (err) => { console.warn('[admin] read denied ' + name, err && err.code); });
+      db.ref(name).on('value', (s) => { A.d[name] = s.exists() ? (s.val() || {}) : {}; scheduleRender(); }, (err) => {
+        console.warn('[admin] read denied ' + name, err && err.code);
+        if (err && err.code === 'PERMISSION_DENIED' && !firstReadFailed && Object.keys(A.d).length === 0) {
+          firstReadFailed = true;
+          showAdminLoadingError(err);
+        }
+      });
     });
     db.ref('permissions').on('value', (s) => { A.perms = s.exists() ? s.val() : null; N.ctx.perms = A.perms; scheduleRender(); }, () => {});
     N.logAccess('admin.open', { path: '/admin/', role: 'admin' });
     switchTab(initialTabFromLocation());
   }
   function showDenied(role) {
+    clearAdminBootTimer();
     $('#viewLoading').hidden = true; $('#adminMain').hidden = true; $('#adminDenied').hidden = false;
     $('#deniedRole').textContent = role === '로그인 필요' ? '로그인되지 않음' : (N.ROLE_LABEL[role] || role) + ' (' + role + ')';
     $('#userBar').hidden = false;
@@ -306,7 +361,13 @@
     $('#btnWatchLiveDetail').hidden = !(d && d.active === true);
     // 내용
     const c = N.contentFromNote(note);
-    const secs = c.sections.map((s) => '<div class="viewer-section' + (s.deleted ? ' deleted' : '') + '"><h3>' + esc(s.heading || '제목 없음') + (s.deleted ? ' <span class="badge badge-red">삭제됨</span>' : '') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>').join('');
+    let secs;
+    if (note.singleMode === true) {
+      const act = N.activeSectionsOf(c);
+      secs = '<div class="viewer-single-body"><p class="body">' + esc(act.length ? (act[0].body || '') : '') + '</p></div>';
+    } else {
+      secs = c.sections.map((s) => '<div class="viewer-section' + (s.deleted ? ' deleted' : '') + '"><h3>' + esc(s.heading || '제목 없음') + (s.deleted ? ' <span class="badge badge-red">삭제됨</span>' : '') + '</h3><p class="body">' + esc(s.body || '') + '</p></div>').join('');
+    }
     const links = c.links.map((l) => {
       const safe = N.validLinkUrl(l.url);
       return '<div class="viewer-link">' + (safe ? '<a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer"><span class="link-label">' + esc(l.label || l.url) + '</span></a>' : '<span class="link-label">' + esc(l.label || '') + '</span>') + '<span class="link-url">' + esc(l.url) + (l.deleted ? ' (삭제됨)' : '') + '</span></div>';
@@ -342,16 +403,21 @@
     const a = s || {}; const o = other || {};
     const secs = a.sections || {}; const osecs = o.sections || {};
     const links = a.links || {}; const olinks = o.links || {};
+    const singleCol = a.singleMode === true;
+    const otherSingle = o.singleMode === true;
+    const modeChanged = singleCol !== otherSingle;
     const sectionIds = Object.keys(secs).sort((x, y) => ((secs[x].order || 0) - (secs[y].order || 0)));
     const linkIds = Object.keys(links).sort((x, y) => ((links[x].order || 0) - (links[y].order || 0)));
-    const allSecIds = Array.from(new Set(sectionIds.concat(Object.keys(osecs))));
+    let allSecIds = Array.from(new Set(sectionIds.concat(Object.keys(osecs))));
+    // 통노트(단일 본문) 스냅샷 열은 합쳐져 소프트 삭제된 섹션을 숨기고 본문만 깔끔하게 보여 준다
+    if (singleCol) allSecIds = allSecIds.filter((sid) => secs[sid] && secs[sid].deleted !== true);
     const allLinkIds = Array.from(new Set(linkIds.concat(Object.keys(olinks))));
     const secHtml = allSecIds.map((sid) => {
       const cur = secs[sid]; const prev = osecs[sid];
       const changed = JSON.stringify(cur || null) !== JSON.stringify(prev || null);
-      const label = cur ? (cur.heading || '제목 없음') : ((prev && prev.heading) || sid);
+      const label = singleCol ? '본문 (통으로 쓰기)' : (cur ? (cur.heading || '제목 없음') : ((prev && prev.heading) || sid));
       const body = cur ? (cur.body || '') : '—';
-      return '<div class="snap-section' + (changed ? ' diff-changed' : '') + '"><h5>' + esc(label) + (cur && cur.deleted ? ' (삭제됨)' : '') + '</h5><p>' + esc(body) + '</p></div>';
+      return '<div class="snap-section' + (changed ? ' diff-changed' : '') + '"><h5>' + esc(label) + (cur && cur.deleted && !singleCol ? ' (삭제됨)' : '') + '</h5><p>' + esc(body) + '</p></div>';
     }).join('');
     const linkHtml = allLinkIds.map((lid) => {
       const cur = links[lid]; const prev = olinks[lid];
@@ -364,6 +430,7 @@
     return '<div class="watch-col"><h4>' + esc(title) + '</h4>' +
       (a.empty ? '<p class="muted-note">(생성 전 — 빈 노트)</p>' : (
         '<div class="snap-section' + (titleChanged ? ' diff-changed' : '') + '"><h5>제목</h5><p>' + esc(a.title || '') + '</p></div>' +
+        (modeChanged ? '<div class="snap-section diff-changed"><h5>형식</h5><p>' + (singleCol ? '통으로 쓰기 (단일 본문)' : '섹션으로 구분') + '</p></div>' : '') +
         (delChanged ? '<div class="snap-section diff-changed"><h5>상태</h5><p>' + (a.deleted ? '삭제됨' : '활성') + '</p></div>' : '') +
         (ownerChanged ? '<div class="snap-section diff-changed"><h5>소유자</h5><p>' + esc((a.ownerEmail || a.ownerUid || '-')) + '</p></div>' : '') +
         secHtml + linkHtml
@@ -398,6 +465,7 @@
     const c = newContent || N.contentFromNote(note);
     const newNote = Object.assign({}, note, {
       title: String(c.title || '').slice(0, 200) || '제목 없는 노트',
+      singleMode: c.singleMode === true,
       sections: N.sectionsMap(c.sections),
       revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid
     });
@@ -1820,6 +1888,8 @@
     window.NoteAdmin = Object.assign(window.NoteAdmin || {}, { switchTab: switchTab, switchGroup: switchGroup, groups: TAB_GROUPS });
     window.addEventListener('hashchange', () => { const t = tabFromHash(); if (t) switchTab(t); });
     $('#btnLogout').addEventListener('click', async () => { try { await N.logAccess('auth.logout', { role: 'admin' }); } catch (_) {} try { await auth.signOut(); } catch (_) {} location.href = '../'; });
+    $('#btnAdminLoadingRetry').addEventListener('click', retryAdminBoot);
+    $('#btnAdminLoadingLogout').addEventListener('click', async () => { try { await auth.signOut(); } catch (_) {} });
 
     // 필터/검색
     ['notesSearch', 'notesStatus', 'notesFlag'].forEach((id) => $('#' + id).addEventListener('input', () => renderTab(A.tab)));

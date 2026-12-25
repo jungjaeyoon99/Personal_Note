@@ -58,7 +58,19 @@ h3 { font-size: 16px; letter-spacing: -.02em; }
 .role-badge.role-subadmin { color: #075985; background: #e0f2fe; }
 .role-badge.role-guest { color: #475467; background: #eef2f7; }
 .main-content { width: min(1180px, calc(100% - 36px)); margin: 0 auto; flex: 1; padding: 40px 0 70px; }
-.footer { display: flex; justify-content: space-between; gap: 16px; padding: 18px clamp(16px, 4vw, 56px); border-top: 1px solid rgba(226, 231, 239, .85); color: #8a93a3; background: rgba(255, 255, 255, .5); font-size: 11px; }
+/* ── 저작권 푸터 (Holiday-Celebrate 와 동일한 초소형·저채도 한 줄) ────────── */
+.site-copyright {
+  margin: 28px auto 18px;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: var(--muted);
+  opacity: 0.5;
+}
 
 .panel { border: 1px solid rgba(226, 231, 239, .95); border-radius: 22px; background: var(--surface); box-shadow: var(--shadow); }
 .eyebrow { margin: 0 0 10px; color: var(--accent); font-size: 10px; font-weight: 850; letter-spacing: .15em; }

@@ -451,6 +451,9 @@ def main():
             p_login.wait_for_selector("#viewAuth:not([hidden])")
             C.check("login view visible for guest (link-style hero)", p_login.locator("#viewAuth").is_visible() and "Personal Note" in p_login.title())
             C.check("liquid glass login button present", p_login.locator("#btnAuthSubmit").evaluate("el => getComputedStyle(el).backdropFilter.includes('blur') || getComputedStyle(el).boxShadow.length > 0"))
+            C.check("copyright footer exact text on / (site-copyright replaces legacy footer)", p_login.locator("footer.site-copyright").inner_text() == "© 2026 Jeong Jae Yun. All rights reserved." and p_login.locator("footer.footer").count() == 0)
+            foot_style = p_login.locator("footer.site-copyright").evaluate("el => { const s = getComputedStyle(el); return {op: s.opacity, ws: s.whiteSpace, fs: s.fontSize, ta: s.textAlign}; }")
+            C.check("copyright footer style matches Holiday-Celebrate (opacity .5, nowrap, ≤10.5px, centered)", foot_style["op"] == "0.5" and foot_style["ws"] == "nowrap" and float(foot_style["fs"].replace("px", "")) <= 10.5 and foot_style["ta"] == "center", str(foot_style))
             shot(p_login, "note-preview-login.png", full=True)
             # 잘못된 로그인
             p_login.fill("#authEmail", "user@note.test")
@@ -492,6 +495,108 @@ def main():
             clear_denied(p_signup)
             no_denied(p_signup, "signup flow")
             p_signup.close()
+
+            # ── 로딩 오류 복구: ensureProfile 실패 시 무한 스피너 대신 오류 + 재시도/로그아웃 ──
+            C.set_group("unauth")
+            ctx_err, _ = make_context(browser, seed, base)
+            errs_load = all_errs.setdefault("loading", [])
+            p_err = new_page(ctx_err, errs=errs_load, url=base)
+            p_err.wait_for_selector("#viewAuth:not([hidden])")
+            p_err.evaluate("""() => {
+              const db = firebase.database();
+              const origRef = db.ref.bind(db);
+              // 실패 주입: 재시도 버튼을 누르기 전까지 프로필 생성 root update 가 계속 PERMISSION_DENIED
+              window.__failRootUpdates = 20;
+              db.ref = function (path) {
+                const r = origRef(path);
+                if (!path) {
+                  const origUpdate = r.update.bind(r);
+                  r.update = function (obj) {
+                    if (window.__failRootUpdates > 0) {
+                      window.__failRootUpdates--;
+                      const e = new Error('Permission denied (simulated)'); e.code = 'PERMISSION_DENIED';
+                      return Promise.reject(e);
+                    }
+                    return origUpdate(obj);
+                  };
+                }
+                return r;
+              };
+            }""")
+            p_err.click("#authTabSignup")
+            p_err.fill("#authName", "로딩오류")
+            p_err.fill("#authEmail", "loaderr@note.test")
+            p_err.fill("#authPassword", "loaderr123")
+            p_err.click("#btnAuthSubmit")
+            p_err.wait_for_selector("#loadingError:not([hidden])", timeout=8000)
+            p_err.wait_for_timeout(300)
+            C.check("loading error UI shown instead of infinite spinner (simulated ensureProfile PERMISSION_DENIED)", p_err.locator("#viewLoading").is_visible() and p_err.locator("#loadingError").is_visible() and p_err.locator("#loadingSpinner").is_hidden())
+            C.check("loading error stays visible (no silent infinite spinner / no unhandled trap)", p_err.locator("#loadingError").is_visible() and p_err.locator("#loadingErrorCode").inner_text() == "오류 코드: PERMISSION_DENIED")
+            C.check("loading error shows helpful Korean guidance + exact Firebase error code", "권한" in p_err.locator("#loadingErrorMsg").inner_text() and "PERMISSION_DENIED" in p_err.locator("#loadingErrorCode").inner_text())
+            C.check("loading error offers retry + logout buttons", p_err.locator("#btnLoadingRetry").is_visible() and p_err.locator("#btnLoadingLogout").is_visible())
+            C.check("loading error does not trap user in workspace", not p_err.locator("#viewWorkspace").is_visible() and mock_get(p_err, "users/uid-user") is not None)
+            p_err.evaluate("window.__failRootUpdates = 0; 0")
+            p_err.click("#btnLoadingRetry")
+            p_err.wait_for_selector("#viewPending:not([hidden])", timeout=8000)
+            uid_err = p_err.evaluate("firebase.auth().currentUser.uid")
+            rec_err = mock_get(p_err, "users/" + uid_err)
+            C.check("retry succeeds after failure → leaves loading (pending screen) + profile written", rec_err is not None and rec_err.get("status") == "pending" and p_err.locator("#loadingError").is_hidden())
+            C.check("retry also wrote emailIndex + accessLog (split non-critical writes)", mock_get(p_err, "emailIndex/loaderr@note,test") is not None and any(l.get("event") == "auth.signup" and l.get("uid") == uid_err for l in (mock_get(p_err, "accessLogs") or {}).values()))
+            p_err.close()
+
+            p_err2 = new_page(ctx_err, errs=errs_load, url=base)
+            p_err2.wait_for_selector("#viewAuth:not([hidden])")
+            p_err2.evaluate("""() => {
+              const db = firebase.database();
+              const origRef = db.ref.bind(db);
+              db.ref = function (path) {
+                const r = origRef(path);
+                if (!path) {
+                  r.update = function () {
+                    const e = new Error('Permission denied (simulated)'); e.code = 'PERMISSION_DENIED';
+                    return Promise.reject(e);
+                  };
+                }
+                return r;
+              };
+            }""")
+            p_err2.click("#authTabSignup")
+            p_err2.fill("#authName", "로딩오류2")
+            p_err2.fill("#authEmail", "loaderr2@note.test")
+            p_err2.fill("#authPassword", "loaderr123")
+            p_err2.click("#btnAuthSubmit")
+            p_err2.wait_for_selector("#loadingError:not([hidden])", timeout=8000)
+            p_err2.click("#btnLoadingLogout")
+            p_err2.wait_for_selector("#viewAuth:not([hidden])", timeout=6000)
+            C.check("loading error logout button signs out to auth view and clears error", p_err2.locator("#viewAuth").is_visible() and p_err2.locator("#loadingError").is_hidden())
+            p_err2.close()
+
+            # 6초 안전 타임아웃: users/{uid} 리스너가 영영 응답하지 않아도 무한 스피너에 갇히지 않는다
+            p_to = new_page(ctx_err, errs=errs_load, url=base)
+            p_to.wait_for_selector("#viewAuth:not([hidden])")
+            p_to.evaluate("""() => {
+              const db = firebase.database();
+              const origRef = db.ref.bind(db);
+              db.ref = function (path) {
+                const r = origRef(path);
+                if (typeof path === 'string' && path.indexOf('users/') === 0) {
+                  r.on = function (ev, cb) { return cb; };
+                  r.off = function () {};
+                }
+                return r;
+              };
+            }""")
+            # 기존 계정(프로필 있음)으로 로그인해도 리스너가 침묵하면 6초 뒤 타임아웃 오류가 뜬다
+            p_to.fill("#authEmail", "user@note.test")
+            p_to.fill("#authPassword", "userpw123")
+            p_to.click("#btnAuthSubmit")
+            p_to.wait_for_selector("#viewLoading:not([hidden])", timeout=5000)
+            t0 = time.time()
+            p_to.wait_for_selector("#loadingError:not([hidden])", timeout=9000)
+            elapsed = time.time() - t0
+            C.check("6s safety timeout shows loading error instead of infinite spinner (silent users listener)", 5.0 <= elapsed <= 8.5 and p_to.locator("#loadingErrorCode").inner_text() == "오류 코드: TIMEOUT" and "6초" in p_to.locator("#loadingErrorMsg").inner_text(), f"elapsed={elapsed:.1f}s code={p_to.locator('#loadingErrorCode').inner_text()}")
+            p_to.close()
+            ctx_err.close()
 
             # ── 관리자(프로필 없음) 첫 로그인 = 본인 승인 ──
             errs_admin = all_errs.setdefault("admin", [])
@@ -675,34 +780,27 @@ def main():
             pu.wait_for_function("!!(window.__mockGet('noteShares/n-user1/uid-mate'))")
             no_denied(pu, "share invite")
 
-            # ── 실시간 편집 (본인 노트) ──
-            rt_before_hist = len(mock_get(pu, "noteHistory/n-user1"))
-            rt_before_rev = mock_get(pu, "notes/n-user1")["revNumber"]
-            pu.click("#btnRealtimeStart")
-            pu.wait_for_selector("#rtToolbar:not([hidden])")
-            C.check("realtime editor visible with countdown chip", pu.locator("#rtCountdown").is_visible())
-            C.check("own presence pill shown", pu.locator("#rtPresence .presence-pill").count() >= 1)
-            shot(pu, "note-preview-realtime.png", full=True)
-            pu.fill("#editTitle", "실시간 편집 제목")
-            pu.wait_for_function("(window.__mockGet('realtimeDrafts/n-user1')||{}).live && window.__mockGet('realtimeDrafts/n-user1').live.title === '실시간 편집 제목'", timeout=6000)
-            C.check("live draft updated without history spam", len(mock_get(pu, "noteHistory/n-user1")) == rt_before_hist)
-            C.check("realtimeDrafts baseSnapshot/startedBy/baseRevNumber set", True)
-            draft_now = mock_get(pu, "realtimeDrafts/n-user1")
-            C.check("draft baseRevNumber === note rev at start & active", draft_now["baseRevNumber"] == rt_before_rev and draft_now["active"] is True and draft_now["startedBy"] == "uid-user")
-            C.check("sessionMinutes 30 → maxDurationMs 1800000 & expiresAt > startedAt", draft_now.get("maxDurationMs") == 1800000 and draft_now.get("expiresAt", 0) > draft_now.get("startedAt", 0))
-            # quota usage incremented
-            usage_keys = mock_get(pu, "realtimeUsage/uid-user") or {}
-            C.check("realtimeUsage incremented for daily/weekly/monthly keys", len(usage_keys) == 3 and all(v.get("count") == 1 for v in usage_keys.values()), str(usage_keys))
-            pu.click("#btnRtEnd")
+            # ── 실시간 협업 제한: 혼자 쓰는 노트(활성 협업자 없음) → 버튼 비활성 + 안내 + 규칙 차단 (관리자 예외) ──
+            pu.click('.tab-glass[data-wstab="mine"]')
+            pu.wait_for_selector('[data-note="n-user1"]')
+            pu.click('[data-note="n-user1"]')
             pu.wait_for_selector("#noteViewer:not([hidden])")
-            n_after_rt = mock_get(pu, "notes/n-user1")
-            hist_after_rt = sorted(mock_get(pu, "noteHistory/n-user1").values(), key=lambda h: h["revNumber"])
-            rt_recs = [h for h in hist_after_rt if h["editType"] == "realtime"]
-            C.check("realtime end commits note rev+1", n_after_rt["revNumber"] == rt_before_rev + 1 and n_after_rt["title"] == "실시간 편집 제목")
-            C.check("EXACTLY ONE realtime history record (before=baseSnapshot, after=final)", len(rt_recs) == 1 and rt_recs[0]["before"]["title"] == "연속 편집 3" and rt_recs[0]["after"]["title"] == "실시간 편집 제목" and rt_recs[0]["stopReason"] == "normal_end" and rt_recs[0]["endedBy"] == "uid-user")
-            C.check("draft inactive after end", mock_get(pu, "realtimeDrafts/n-user1")["active"] is False)
-            C.check("presence offline after end", (mock_get(pu, "realtimePresence/n-user1/uid-user") or {}).get("online") is False)
-            no_denied(pu, "realtime own note")
+            C.check("solo note: 실시간 편집 시작 visible but disabled for non-admin", pu.locator("#btnRealtimeStart").is_visible() and pu.locator("#btnRealtimeStart").is_disabled())
+            C.check("solo note: Korean notice explains shared-only realtime", pu.locator("#viewerRtSoloNotice").is_visible() and "공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요" in pu.locator("#viewerRtSoloNotice").inner_text())
+            solo_res = pu.evaluate("""async () => {
+              const n = window.__mockGet('notes/n-user1');
+              const ts = firebase.database.ServerValue.TIMESTAMP;
+              const draft = { active: true, baseSnapshot: { title: n.title, deleted: false, revNumber: n.revNumber }, baseRevNumber: n.revNumber, startedBy: 'uid-user', startedByEmail: 'user@note.test', startedAt: ts, live: { title: n.title, deleted: false, revNumber: n.revNumber }, liveUpdatedAt: ts, liveUpdatedBy: 'uid-user', participants: { 'uid-user': { email: 'user@note.test', role: 'user', joinedAt: ts } } };
+              const out = {};
+              try { await firebase.database().ref('realtimeDrafts/n-user1').set(draft); out.noProof = 'ALLOW'; } catch (e) { out.noProof = (e && e.code) || 'ERR'; }
+              try { await firebase.database().ref('realtimeDrafts/n-user1').set(Object.assign({}, draft, { proofUid: 'uid-fake' })); out.fakeProof = 'ALLOW'; } catch (e) { out.fakeProof = (e && e.code) || 'ERR'; }
+              return out;
+            }""")
+            C.check("solo note: non-admin direct draft write (no proofUid) → PERMISSION_DENIED", solo_res.get("noProof") == "PERMISSION_DENIED", str(solo_res))
+            C.check("solo note: non-admin direct draft write (fake proofUid) → PERMISSION_DENIED", solo_res.get("fakeProof") == "PERMISSION_DENIED", str(solo_res))
+            C.check("solo note: draft never created", mock_get(pu, "realtimeDrafts/n-user1") is None)
+            clear_denied(pu)
+            no_denied(pu, "solo realtime restriction")
 
             # ── 공유받은 노트: 보기 전용 / 편집만 / 실시간 포함 ──
             pu.click('.tab-glass[data-wstab="shared"]')
@@ -797,6 +895,7 @@ def main():
             C.set_group("admin")
             pa = new_page(ctx, uid="uid-admin", errs=errs_admin, url=base + "admin/")
             pa.wait_for_selector("#adminMain:not([hidden])")
+            C.check("copyright footer exact text on /admin/", pa.locator("footer.site-copyright").inner_text() == "© 2026 Jeong Jae Yun. All rights reserved." and pa.locator("footer.footer").count() == 0)
             tabs = pa.locator(".admin-tab").count()
             C.check("admin panel loads with 15 sub-tabs in DOM", tabs == 15, str(tabs))
             group_tabs = pa.locator(".admin-group-tab").all_inner_texts()
@@ -935,9 +1034,9 @@ def main():
             C.check("history timeline shows ALL revisions in order", hist_items >= 8)
             first_rev = pa.locator("#historyTimeline .history-item").first.get_attribute("data-rev")
             C.check("timeline starts at #1", first_rev == "1")
-            C.check("timeline has 일반 편집 and 실시간 편집 badges", pa.locator("#historyTimeline .badge-indigo").count() >= 3 and pa.locator("#historyTimeline .badge-violet").count() >= 1)
-            # expand realtime item → before/after diff
-            pa.locator("#historyTimeline .history-item", has=pa.locator("text=실시간 편집")).first.click()
+            C.check("timeline has 일반 편집 badges", pa.locator("#historyTimeline .badge-indigo").count() >= 3)
+            # expand a normal revision → before/after diff
+            pa.locator("#historyTimeline .history-item").first.click()
             pa.wait_for_timeout(150)
             C.check("clicking revision expands before/after diff", pa.locator("#historyTimeline .history-item.open .history-diff .watch-compare").count() == 1)
             C.check("diff highlights changed fields", pa.locator("#historyTimeline .history-item.open .diff-changed").count() >= 1)
@@ -1017,6 +1116,55 @@ def main():
             po.wait_for_selector("#noteViewer:not([hidden])")
             C.check("collaborator edits after accepted share", mock_get(po, "notes/n-user1")["title"] == "수락 후 공동 편집")
             no_denied(po, "other accepted share")
+
+            # ── 공유된 노트(수락된 협업자 있음): 소유자 실시간 편집 enabled + proofUid 기록 + 히스토리 ──
+            C.set_group("user")
+            pu.click('.tab-glass[data-wstab="mine"]')
+            pu.wait_for_selector('[data-note="n-user1"]')
+            pu.click('[data-note="n-user1"]')
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            pu.wait_for_function("document.getElementById('btnRealtimeStart') && !document.getElementById('btnRealtimeStart').hidden && !document.getElementById('btnRealtimeStart').disabled", timeout=6000)
+            C.check("shared note: 실시간 편집 시작 enabled + solo notice hidden", pu.locator("#btnRealtimeStart").is_enabled() and pu.locator("#viewerRtSoloNotice").is_hidden())
+            rt_before_hist = len(mock_get(pu, "noteHistory/n-user1"))
+            rt_before_rev = mock_get(pu, "notes/n-user1")["revNumber"]
+            rt_prev_title = mock_get(pu, "notes/n-user1")["title"]
+            pu.click("#btnRealtimeStart")
+            pu.wait_for_selector("#rtToolbar:not([hidden])")
+            C.check("realtime editor visible with countdown chip", pu.locator("#rtCountdown").is_visible())
+            C.check("own presence pill shown", pu.locator("#rtPresence .presence-pill").count() >= 1)
+            shot(pu, "note-preview-realtime.png", full=True)
+            draft_started = mock_get(pu, "realtimeDrafts/n-user1")
+            C.check("shared note draft includes proofUid = accepted collaborator uid-other", draft_started.get("proofUid") == "uid-other", str(draft_started.get("proofUid")))
+            pu.fill("#editTitle", "실시간 편집 제목")
+            pu.wait_for_function("(window.__mockGet('realtimeDrafts/n-user1')||{}).live && window.__mockGet('realtimeDrafts/n-user1').live.title === '실시간 편집 제목'", timeout=6000)
+            C.check("live draft updated without history spam", len(mock_get(pu, "noteHistory/n-user1")) == rt_before_hist)
+            draft_now = mock_get(pu, "realtimeDrafts/n-user1")
+            C.check("draft baseRevNumber === note rev at start & active", draft_now["baseRevNumber"] == rt_before_rev and draft_now["active"] is True and draft_now["startedBy"] == "uid-user")
+            C.check("sessionMinutes 30 → maxDurationMs 1800000 & expiresAt > startedAt", draft_now.get("maxDurationMs") == 1800000 and draft_now.get("expiresAt", 0) > draft_now.get("startedAt", 0))
+            usage_keys = mock_get(pu, "realtimeUsage/uid-user") or {}
+            C.check("realtimeUsage incremented for daily/weekly/monthly keys", len(usage_keys) == 3 and all(v.get("count") == 1 for v in usage_keys.values()), str(usage_keys))
+            pu.click("#btnRtEnd")
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            n_after_rt = mock_get(pu, "notes/n-user1")
+            hist_after_rt = sorted(mock_get(pu, "noteHistory/n-user1").values(), key=lambda h: h["revNumber"])
+            rt_recs = [h for h in hist_after_rt if h["editType"] == "realtime"]
+            C.check("realtime end commits note rev+1", n_after_rt["revNumber"] == rt_before_rev + 1 and n_after_rt["title"] == "실시간 편집 제목")
+            C.check("EXACTLY ONE realtime history record (before=baseSnapshot, after=final)", len(rt_recs) == 1 and rt_recs[0]["before"]["title"] == rt_prev_title and rt_recs[0]["after"]["title"] == "실시간 편집 제목" and rt_recs[0]["stopReason"] == "normal_end" and rt_recs[0]["endedBy"] == "uid-user")
+            C.check("draft inactive after end", mock_get(pu, "realtimeDrafts/n-user1")["active"] is False)
+            C.check("presence offline after end", (mock_get(pu, "realtimePresence/n-user1/uid-user") or {}).get("online") is False)
+            no_denied(pu, "realtime shared note")
+            # admin edit history timeline now shows the realtime badge + diff for n-user1
+            C.set_group("admin")
+            admin_tab(pa, "notes")
+            pa.wait_for_selector('[data-sel-note="n-user1"]')
+            pa.click('[data-sel-note="n-user1"]')
+            pa.wait_for_selector("#dBody:not([hidden])")
+            pa.wait_for_function("document.querySelectorAll('#historyTimeline .badge-violet').length >= 1", timeout=6000)
+            C.check("timeline has 실시간 편집 badge after shared realtime session", pa.locator("#historyTimeline .badge-violet").count() >= 1)
+            pa.locator("#historyTimeline .history-item", has=pa.locator("text=실시간 편집")).first.click()
+            pa.wait_for_timeout(150)
+            rt_item = pa.locator("#historyTimeline .history-item.open", has=pa.locator("text=실시간 편집")).first
+            C.check("clicking realtime revision expands before/after diff", rt_item.locator(".history-diff .watch-compare").count() == 1 and rt_item.locator(".diff-changed").count() >= 1)
             no_denied(pa, "share approvals")
 
             # ── 권한 변경 요청 → 관리자 재승인 → autoApproveShareChanges ON 직접 변경 ──
@@ -1183,6 +1331,7 @@ def main():
             errs_guest = all_errs.setdefault("guest", [])
             pg = new_page(ctx, errs=errs_guest, url=base + "share/?p=class-note-2026")
             pg.wait_for_selector("#shareView:not([hidden])")
+            C.check("copyright footer exact text on /share/ guest page", pg.locator("footer.site-copyright").inner_text() == "© 2026 Jeong Jae Yun. All rights reserved." and pg.locator("footer.footer").count() == 0)
             C.check("guest opens /share/?p=slug without login → note visible", pg.locator("#svTitle").inner_text() == "수락 후 공동 편집" or pg.locator("#svTitle").inner_text() != "")
             C.check("guest viewer sections & clickable links rendered (http/https only)", pg.locator("#svSections .viewer-section").count() >= 1 and pg.locator("#svLinks a.viewer-link").count() >= 1)
             C.check("guest edit & realtime buttons visible per link perms", pg.locator("#btnSvEdit").is_visible() and pg.locator("#btnSvRtStart").is_visible())
@@ -1203,6 +1352,28 @@ def main():
             C.check("guest edit saved (updatedBy guest, rev+1) & history logged as guest", gnote["title"] == "게스트가 편집한 제목" and gnote["updatedBy"] == "guest" and len(gh) == 1 and gh[0]["editorRole"] == "guest")
             C.check("guest cannot change ownerUid/publicSlug/deleted (SDK DENIED)", (lambda r: r == "PERMISSION_DENIED")(pg.evaluate("""async () => { try { const ref = firebase.database().ref('notes/n-user1'); const s = await ref.once('value'); const v = s.val(); v.ownerUid='uid-admin'; v.revNumber=v.revNumber+1; v.updatedAt=firebase.database.ServerValue.TIMESTAMP; v.updatedBy='guest'; await ref.set(v); return 'ALLOW'; } catch(e){ return (e&&e.code)||('ERR:'+e.message); } }""")))
             clear_denied(pg)
+            # ── 게스트 페이지 통노트(단일 본문) 모드: 깔끔한 본문 표시 + 편집기 토글 + 소프트 삭제 저장 ──
+            n_cur = mock_get(pg, "notes/n-user1")
+            mock_update(pg, "notes/n-user1", {**n_cur, "singleMode": True})
+            pg.wait_for_selector("#svSections .viewer-single-body", timeout=5000)
+            C.check("guest page renders singleMode note as clean plain body (no section cards)", pg.locator("#svSections .viewer-single-body").count() == 1 and pg.locator("#svSections .viewer-section").count() == 0)
+            pg.click("#btnSvEdit")
+            pg.wait_for_selector("#svEditor:not([hidden])")
+            C.check("guest editor singleMode: single textarea + 섹션으로 구분하기 button", pg.locator("#svEditSingleBlock").is_visible() and pg.locator("#svEditSectionsBlock").is_hidden() and pg.locator("#btnSvToggleSingle").inner_text() == "섹션으로 구분하기")
+            first_body = pg.locator("#svEditSingleBody").input_value()
+            pg.click("#btnSvToggleSingle")
+            C.check("guest 섹션으로 구분하기 → section editor with body preserved", pg.locator("#svEditSectionsBlock").is_visible() and pg.locator("#svEditSingleBlock").is_hidden() and pg.locator("#svEditSections .gs-body").first.input_value() == first_body)
+            pg.click("#btnSvToggleSingle")
+            merged_guest = pg.locator("#svEditSingleBody").input_value()
+            C.check("guest 통으로 쓰기 → merged body keeps text", pg.locator("#svEditSingleBlock").is_visible() and first_body.split("\n")[0] in merged_guest and merged_guest.strip() != "")
+            pg.click("#btnSvSave")
+            pg.wait_for_selector("#svEditor", state="hidden")
+            gs = mock_get(pg, "notes/n-user1")
+            gact = [s for s in gs["sections"].values() if s.get("deleted") is not True]
+            gdel = [s for s in gs["sections"].values() if s.get("deleted") is True]
+            C.check("guest single-mode save: singleMode true, 1 active section, extras soft-deleted with deletedBy guest", gs.get("singleMode") is True and len(gact) == 1 and len(gdel) >= 1 and all(s.get("deletedBy") == "guest" for s in gdel))
+            C.check("guest viewer after save shows merged plain body", pg.locator("#svSections .viewer-single-body").count() == 1 and pg.locator("#svSections .viewer-section").count() == 0)
+            no_denied(pg, "guest single-mode toggle & save")
             # guest realtime edit → admin observes & can force stop
             pg.click("#btnSvRtStart")
             pg.wait_for_selector("#svRtToolbar:not([hidden])")
@@ -1264,6 +1435,7 @@ def main():
             pu.wait_for_selector("#noteViewer:not([hidden])")
             pu.click("#btnRealtimeStart")
             pu.wait_for_selector("#rtToolbar:not([hidden])")
+            C.check("collaborator realtime draft passes own uid as proofUid", (mock_get(pu, "realtimeDrafts/n-rt1") or {}).get("proofUid") == "uid-user", str((mock_get(pu, "realtimeDrafts/n-rt1") or {}).get("proofUid")))
             pu.fill("#editTitle", "유저 실시간 제목")
             pu.wait_for_function("(window.__mockGet('realtimeDrafts/n-rt1')||{}).live && window.__mockGet('realtimeDrafts/n-rt1').live.title === '유저 실시간 제목'", timeout=6000)
             pa.wait_for_selector('[data-session="n-rt1"]')
@@ -1661,7 +1833,90 @@ def main():
             pa.wait_for_timeout(180)
             shot(pa, "note-preview-admin-tabs.png", full=True)
 
+            # ── 관리자 예외: 혼자 쓰는 노트(활성 협업자 없음)에서도 실시간 편집 가능 (proofUid 불필요) ──
+            C.set_group("admin")
+            p_aw = new_page(ctx, uid="uid-admin", errs=errs_admin, url=base)
+            p_aw.wait_for_selector("#viewWorkspace:not([hidden])")
+            p_aw.click("#btnNewNote")
+            p_aw.wait_for_selector("#noteEditor:not([hidden])")
+            p_aw.fill("#editTitle", "관리자 솔로 노트")
+            p_aw.click("#btnSaveNote")
+            p_aw.wait_for_selector("#noteViewer:not([hidden])")
+            admin_note_id = p_aw.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            p_aw.wait_for_function("document.getElementById('btnRealtimeStart') && !document.getElementById('btnRealtimeStart').hidden && !document.getElementById('btnRealtimeStart').disabled", timeout=6000)
+            C.check("admin solo note: 실시간 편집 시작 enabled (admin exempt) + solo notice hidden", p_aw.locator("#btnRealtimeStart").is_enabled() and p_aw.locator("#viewerRtSoloNotice").is_hidden())
+            p_aw.click("#btnRealtimeStart")
+            p_aw.wait_for_selector("#rtToolbar:not([hidden])", timeout=6000)
+            adm_draft = mock_get(p_aw, "realtimeDrafts/" + admin_note_id)
+            C.check("admin solo draft: active & NO proofUid required", bool(adm_draft) and adm_draft.get("active") is True and "proofUid" not in adm_draft)
+            p_aw.fill("#editTitle", "관리자 솔로 실시간")
+            p_aw.wait_for_function("(id) => (window.__mockGet('realtimeDrafts/'+id)||{}).live && window.__mockGet('realtimeDrafts/'+id).live.title === '관리자 솔로 실시간'", arg=admin_note_id, timeout=6000)
+            p_aw.click("#btnRtEnd")
+            p_aw.wait_for_selector("#noteViewer:not([hidden])", timeout=6000)
+            C.check("admin solo realtime end commits note + realtime history", mock_get(p_aw, "notes/" + admin_note_id)["title"] == "관리자 솔로 실시간" and any(h["editType"] == "realtime" for h in (mock_get(p_aw, "noteHistory/" + admin_note_id) or {}).values()) and mock_get(p_aw, "realtimeDrafts/" + admin_note_id)["active"] is False)
+            no_denied(p_aw, "admin solo realtime")
+            p_aw.close()
+
+            # ─────────────────────────────────────────────────────────────
+            # 통노트(단일 본문) 모드: 생성 → 편집 → 섹션으로 구분하기 → 통으로 합치기 (텍스트 보존)
+            # ─────────────────────────────────────────────────────────────
+            C.set_group("user")
+            pu.click('.tab-glass[data-wstab="mine"]')
+            pu.wait_for_selector("#btnNewNote")
+            pu.click("#btnNewNote")
+            pu.wait_for_selector("#noteEditor:not([hidden])")
+            pu.fill("#editTitle", "통노트 테스트")
+            C.check("single mode: new note starts in multi-section mode with 통으로 쓰기 toggle button", pu.locator("#editSectionsBlock").is_visible() and pu.locator("#editSingleBlock").is_hidden() and pu.locator("#btnToggleSingleMode").inner_text() == "통으로 쓰기 (섹션 해제)")
+            pu.click("#btnToggleSingleMode")
+            C.check("single mode: toggle switches editor to clean single textarea (sections hidden)", pu.locator("#editSingleBlock").is_visible() and pu.locator("#editSectionsBlock").is_hidden() and pu.locator("#btnToggleSingleMode").inner_text() == "섹션으로 구분하기")
+            single_text = "통노트 첫 번째 본문입니다.\n둘째 줄이에요."
+            pu.fill("#editSingleBody", single_text)
+            pu.click("#btnSaveNote")
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            single_id = pu.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            nsingle = mock_get(pu, "notes/" + single_id)
+            active_secs = [s for s in nsingle["sections"].values() if s.get("deleted") is not True]
+            C.check("single mode: saved note has singleMode:true & body from first active section", nsingle.get("singleMode") is True and len(active_secs) == 1 and active_secs[0]["body"] == single_text, str(nsingle.get("singleMode")))
+            C.check("single mode: viewer shows clean plain body (no section card/heading chrome)", pu.locator("#viewerSections .viewer-single-body").count() == 1 and pu.locator("#viewerSections .viewer-section").count() == 0 and "통노트 첫 번째 본문입니다." in pu.locator("#viewerSections .viewer-single-body").inner_text())
+            pu.click("#btnEditNote")
+            pu.wait_for_selector("#noteEditor:not([hidden])")
+            C.check("single mode: reopened editor restores single textarea value", pu.locator("#editSingleBody").input_value() == single_text)
+            pu.click("#btnToggleSingleMode")
+            C.check("single mode: 섹션으로 구분하기 → multi editor with Section 1 preserving text", pu.locator("#editSectionsBlock").is_visible() and pu.locator("#editSingleBlock").is_hidden() and pu.locator("#btnToggleSingleMode").inner_text() == "통으로 쓰기 (섹션 해제)" and pu.locator("#editSections .sec-body").first.input_value() == single_text)
+            pu.click("#btnAddSection")
+            sec_ids = pu.evaluate("Array.from(document.querySelectorAll('#editSections .edit-section')).map(e => e.dataset.sid)")
+            s2 = sec_ids[-1]
+            pu.fill('.sec-heading[data-sid="' + s2 + '"]', "추가 섹션")
+            pu.fill('.sec-body[data-sid="' + s2 + '"]', "두 번째 섹션 내용")
+            pu.click("#btnSaveNote")
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            nsingle2 = mock_get(pu, "notes/" + single_id)
+            act2 = sorted([s for s in nsingle2["sections"].values() if s.get("deleted") is not True], key=lambda s: s.get("order", 0))
+            C.check("single mode: 섹션으로 구분하기 saved singleMode:false with 2 sections & text preserved", nsingle2.get("singleMode") is False and len(act2) == 2 and act2[0]["body"] == single_text and act2[1]["body"] == "두 번째 섹션 내용" and act2[1]["heading"] == "추가 섹션")
+            C.check("single mode: viewer back to section cards (2)", pu.locator("#viewerSections .viewer-section").count() == 2 and pu.locator("#viewerSections .viewer-single-body").count() == 0)
+            pu.click("#btnEditNote")
+            pu.wait_for_selector("#noteEditor:not([hidden])")
+            pu.click("#btnToggleSingleMode")
+            merged_val = pu.locator("#editSingleBody").input_value()
+            C.check("single mode: 통으로 쓰기 merges sections into one body (both texts kept, blank-line joined)", "통노트 첫 번째 본문입니다." in merged_val and "두 번째 섹션 내용" in merged_val and merged_val == single_text + "\n\n" + "두 번째 섹션 내용", str(merged_val)[:120])
+            pu.fill("#editSingleBody", merged_val + "\n합쳐진 추가 문장")
+            pu.click("#btnSaveNote")
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            nsingle3 = mock_get(pu, "notes/" + single_id)
+            act3 = [s for s in nsingle3["sections"].values() if s.get("deleted") is not True]
+            dels3 = [s for s in nsingle3["sections"].values() if s.get("deleted") is True]
+            C.check("single mode: merged note singleMode:true, 1 active section with all text, others soft-deleted", nsingle3.get("singleMode") is True and len(act3) == 1 and "통노트 첫 번째 본문입니다." in act3[0]["body"] and "두 번째 섹션 내용" in act3[0]["body"] and "합쳐진 추가 문장" in act3[0]["body"] and len(dels3) == 1 and dels3[0].get("deletedBy") == "uid-user" and isinstance(dels3[0].get("deletedAt"), (int, float)))
+            C.check("single mode: viewer shows merged plain body", pu.locator("#viewerSections .viewer-single-body").count() == 1 and "합쳐진 추가 문장" in pu.locator("#viewerSections .viewer-single-body").inner_text())
+            # screenshot: single-body editor with 섹션으로 구분하기 button + copyright footer
+            pu.click("#btnEditNote")
+            pu.wait_for_selector("#noteEditor:not([hidden])")
+            shot(pu, "note-preview-single-mode.png", full=True)
+            pu.click("#btnCancelEdit")
+            pu.wait_for_selector("#noteViewer:not([hidden])")
+            no_denied(pu, "single mode note")
+
             # ── overview final check ──
+            C.set_group("admin")
             admin_tab(pa, "overview")
             C.check("overview final: active realtime sessions 0", pa.locator("#stRtActive").inner_text() == "0")
             no_denied(pa, "admin final")

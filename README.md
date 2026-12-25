@@ -17,13 +17,17 @@
 ## 주요 기능
 
 - **노트**: 여러 노트(개수 한도 `settings/maxNotesPerUser`, 기본 10 · 관리자 예외), 섹션 추가/편집/순서(↑↓)/소프트 삭제·복구, 링크 추가/편집/순서/소프트 삭제·복구 (`http://`·`https://` 만 허용 — `javascript:` / `data:` 차단)
+- **통노트(단일 본문) 모드**: `notes/{noteId}.singleMode` (기본 `false`). 편집기 툴바의 `통으로 쓰기 (섹션 해제)` ↔ `섹션으로 구분하기` 토글로 전환하며, 여러 섹션 본문을 첫 활성 섹션으로 합치고 나머지는 소프트 삭제한다(텍스트 보존). 뷰어·관리자 편집 기록 diff·`/share/` 게스트 페이지 모두 단일 본문을 깔끔하게 렌더링
+- **로딩 안전장치**: `ensureProfile` 은 필수 프로필(`users`·`userDirectory`·`signupPending`/`signupQueue`)만 먼저 쓰고 `emailIndex`·`accessLogs` 는 분리 쓰기(실패해도 로딩을 막지 않음). 오류를 삼키지 않고 `#loadingError`(다시 시도/로그아웃)로 즉시 표시 + 6초 안전 타임아웃(관리자 패널 동일)
 - **소프트 삭제 전용**: 노트·섹션·링크·공유·초대·실시간 초안 모두 `deleted:true`(+`deletedAt`,`deletedBy`)만 사용, 하드 삭제 없음 (규칙에서 `newData.exists()` 로 강제)
 - **편집 기록 `noteHistory`**: **관리자만 읽기 가능**, append-only(수정·삭제 불가). 일반 저장은 매번 `revNumber+1` 과 before/after 스냅샷 전체 기록. 실시간 편집은 진행 중 기록을 쌓지 않고 종료 시 **정확히 1개**의 `editType:"realtime"` 기록(baseSnapshot=시작 전, after=종료 시점, 시작자/종료자/참여자/stopReason)을 남김
-- **실시간 협업**: `실시간 편집 시작 / 종료 및 기록 저장`, 320ms 디바운스로 `realtimeDrafts/{noteId}/live` 동기화, `realtimePresence` 로 참여자 표시, 세션 시간 제한(`sessionMinutes`) 카운트다운·만료 시 자동 저장 종료, 일/주/월 사용량 쿼터(`realtimeUsage`), 관리자 강제 중지(저장 후 중지 / 저장 없이 중지), 관리자 실시간 보기(관찰)·직접 참여(공동 편집)
+- **실시간 협업**: **공유된 노트에서만** 시작 가능 — 일반 사용자(user/subadmin)는 활성 수락 협업자(`accepted`, `deleted !== true`)가 있거나 활성 공개 링크에 `realtime` 권한이 있을 때만, 협업자 증명 `realtimeDrafts/{noteId}.proofUid`(규칙이 실제 `noteShares` accepted 를 검증, 위조 불가)로 시작/재활성화. 혼자 쓰는 노트는 버튼이 비활성 + 한국어 안내 표시, **관리자(admin)는 예외**로 어떤 노트든 proofUid 없이 열 수 있다. `실시간 편집 시작 / 종료 및 기록 저장`, 320ms 디바운스로 `realtimeDrafts/{noteId}/live` 동기화, `realtimePresence` 로 참여자 표시, 세션 시간 제한(`sessionMinutes`) 카운트다운·만료 시 자동 저장 종료, 일/주/월 사용량 쿼터(`realtimeUsage`), 관리자 강제 중지(저장 후 중지 / 저장 없이 중지), 관리자 실시간 보기(관찰)·직접 참여(공동 편집)
 - **이메일 공유(요청→승인→수락)**: 소유자가 요청 → `pending_admin` → **관리자 승인**(권한 조정 가능) → `pending_recipient` → 상대 수락(`accepted`) → 공유 편집. 반려/거절/해제/재요청, 권한 변경(기본은 재승인 대기 `pendingPerms`/`changeStatus`, `autoApproveShareChanges` 토글 시 즉시 적용), `autoApproveShare` 토글
 - **관리자 강제 공유/해제**: 어떤 노트든 즉시 `accepted + forced:true` 강제 공유, 언제든 강제 해제(`revoked + forcedRevoke`), **강제 공유 노트 개설**(소유자·공동 편집자 지정), **공유 전체 강제 해제(Kill Switch)**, **소유권 이전**(이전 소유자 유지/제거)
 - **관리자 패널 2단 중첩 탭(15)**: Level 1 그룹 6개(📊 현황 → 📝 노트 → 🔗 공유 → 👥 사용자 → 🛡️ 제재 → ⚙️ 기록 · 설정) 아래에 Level 2 하위 탭이 펼쳐짐 (그룹별 마지막 하위 탭 기억, 그룹 배지 롤업: 노트=활성 세션 · 공유=승인 대기 · 사용자=한도 요청+가입 대기, `#tab=<tabId>` 딥링크 · `switchTab(tabId)` 호환). 하위 탭: 📊 개요 · 📝 전체 노트(검색/상세/편집/잠금/소유권 이전/전체 편집 기록 타임라인 before↔after diff) · 📡 실시간 세션 · ✅ 공유 승인 대기 · 🔗 공유 목록·강제 공유 · 🌍 외부 공개 링크 · 👥 회원·가입 승인 · 📈 한도 상향 요청 · 📊 전체 계정 표(정렬·검색·다중 선택 일괄 한도 편집·CSV(Excel) 내보내기·인라인 메모/한도 편집) · 🛡️ 권한 관리(재인증) · 🚫 UID 차단·타임아웃 · 🌐 IP 차단·타임아웃 · 📈 접속 기록 · 📋 운영 로그 · ⚙️ 시스템 설정
 - **안전장치**: `roles/{uid}` 는 규칙상 `.write:false` (Firebase Console 전용), admin 계정 차단/타임아웃 불가(anti-lockout), `subadmin` 은 권한 매트릭스(`permissions`)로만 제한(노트·기록 읽기 불가), 점검 모드(읽기 전용), 권한 변경 시 비밀번호 재인증, `adminLogs`/`accessLogs` append-only 감사 기록
+- **저작권 푸터**: `/` · `/admin/` · `/share/` 하단에 Holiday-Celebrate 와 동일한 한 줄 `© 2026 Jeong Jae Yun. All rights reserved.` (`footer.site-copyright`, 10px · opacity .5 · nowrap)
+- **이메일 일치 검사**: `users`·`userDirectory`·`emailIndex`·`signupPending` 쓰기는 `auth.token.email` 과 대소문자 무시(`toLowerCase()`)로 비교
 
 ## 파일 구조
 
