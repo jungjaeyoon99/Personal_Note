@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal Note — 관리자 패널</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="../css/base.css">
+  <link rel="stylesheet" href="../css/app.css">
+  <link rel="stylesheet" href="../css/admin.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <a class="brand" href="../"><span class="brand-mark">🛡️</span> Personal Note <span class="admin-crumb">관리자 패널</span></a>
+    <div class="user-bar" id="userBar" hidden>
+      <span class="user-email" id="userEmail"></span>
+      <span class="role-badge role-admin" id="roleBadge">관리자</span>
+      <a class="btn-glass btn-glass-quiet btn-sm" href="../">내 노트로</a>
+      <button class="btn-glass btn-glass-quiet btn-sm" id="btnLogout">로그아웃</button>
+    </div>
+  </header>
+
+  <main class="main-content admin-main">
+    <section id="viewLoading" class="panel loading-panel"><div class="spinner"></div><p class="muted-note">관리자 권한 확인 중…</p></section>
+    <section id="viewConfig" class="panel config-panel" hidden>
+      <h2>Firebase 설정이 필요해요</h2>
+      <p class="hero-description"><span class="mono">js/firebase-config.js</span> 에 Firebase 구성을 입력해 주세요.</p>
+    </section>
+
+    <!-- 접근 거부 -->
+    <section id="adminDenied" class="panel status-panel" hidden>
+      <div class="status-icon">⛔</div>
+      <h2>관리자만 접근할 수 있어요</h2>
+      <p class="hero-description">이 페이지는 <b>admin</b> 역할 계정 전용입니다. 부관리자(subadmin)와 일반 사용자는 접근할 수 없어요.</p>
+      <p class="muted-note">현재 역할: <span id="deniedRole" class="mono"></span></p>
+      <a class="btn-glass btn-sm" href="../">내 노트로 돌아가기</a>
+    </section>
+
+    <section id="adminMain" hidden>
+      <!-- 그룹형 탭 바 -->
+      <nav class="admin-tabbar" id="adminTabbar" aria-label="관리자 메뉴">
+        <div class="admin-group"><span class="admin-group-label">현황</span>
+          <button class="tab-glass admin-tab active" data-tab="overview">📊 개요</button></div>
+        <div class="admin-group"><span class="admin-group-label">노트</span>
+          <button class="tab-glass admin-tab" data-tab="notes">📝 전체 노트</button>
+          <button class="tab-glass admin-tab" data-tab="sessions">📡 실시간 세션 <span class="count-pill" id="tabSessionsCount">0</span></button></div>
+        <div class="admin-group"><span class="admin-group-label">공유</span>
+          <button class="tab-glass admin-tab" data-tab="shareApprovals">✅ 공유 승인 대기 <span class="count-pill" id="tabApprovalsCount">0</span></button>
+          <button class="tab-glass admin-tab" data-tab="shares">🔗 공유 목록 · 강제 공유</button>
+          <button class="tab-glass admin-tab" data-tab="publicLinks">🌍 외부 공개 링크</button></div>
+        <div class="admin-group"><span class="admin-group-label">사용자</span>
+          <button class="tab-glass admin-tab" data-tab="users">👥 회원 · 가입 승인</button>
+          <button class="tab-glass admin-tab" data-tab="limitRequests">📈 한도 상향 요청 <span class="count-pill" id="tabLimitReqCount">0</span></button>
+          <button class="tab-glass admin-tab" data-tab="accounts">📊 전체 계정 표</button>
+          <button class="tab-glass admin-tab" data-tab="perms">🛡️ 권한 관리</button></div>
+        <div class="admin-group"><span class="admin-group-label">제재</span>
+          <button class="tab-glass admin-tab" data-tab="uidMod">🚫 UID 차단 · 타임아웃</button>
+          <button class="tab-glass admin-tab" data-tab="ipMod">🌐 IP 차단 · 타임아웃</button></div>
+        <div class="admin-group"><span class="admin-group-label">기록 · 설정</span>
+          <button class="tab-glass admin-tab" data-tab="access">📈 접속 기록</button>
+          <button class="tab-glass admin-tab" data-tab="logs">📋 운영 로그</button>
+          <button class="tab-glass admin-tab" data-tab="settings">⚙️ 시스템 설정</button></div>
+      </nav>
+
+      <!-- 📊 개요 -->
+      <section class="admin-panel" id="tab-overview" hidden>
+        <div class="stat-grid">
+          <div class="stat-card"><span class="stat-label">회원</span><strong class="stat-value" id="stUsers">0</strong><span class="stat-sub" id="stPending">대기 0</span></div>
+          <div class="stat-card"><span class="stat-label">노트 (활성 / 휴지통)</span><strong class="stat-value" id="stNotesActive">0</strong><span class="stat-sub" id="stNotesDeleted">휴지통 0</span></div>
+          <div class="stat-card"><span class="stat-label">전체 편집 기록</span><strong class="stat-value" id="stRevisions">0</strong><span class="stat-sub">noteHistory 불변 보관</span></div>
+          <div class="stat-card"><span class="stat-label">활성 실시간 세션</span><strong class="stat-value" id="stRtActive">0</strong><span class="stat-sub">실시간 편집 중</span></div>
+          <div class="stat-card"><span class="stat-label">공유 (활성)</span><strong class="stat-value" id="stShares">0</strong><span class="stat-sub" id="stSharesPending">승인 대기 0</span></div>
+          <div class="stat-card"><span class="stat-label">노트 최대 개수 (기본)</span><strong class="stat-value" id="stMaxNotes">10</strong><span class="stat-sub">settings/maxNotesPerUser</span></div>
+          <div class="stat-card"><span class="stat-label">실시간 한도 (일/주/월/세션분)</span><strong class="stat-value" id="stRevLimit">-</strong><span class="stat-sub">settings/realtimeLimits</span></div>
+          <div class="stat-card"><span class="stat-label">자동 승인 · 점검 모드</span><strong class="stat-value" id="stAutoApprove">OFF</strong><span class="stat-sub" id="stMaint">점검 OFF</span></div>
+        </div>
+        <div class="panel inner-panel">
+          <h3>🟢 실시간 편집 중인 세션</h3>
+          <div id="ovSessions" class="session-quick-list"></div>
+        </div>
+      </section>
+
+      <!-- 📝 전체 노트 -->
+      <section class="admin-panel" id="tab-notes" hidden>
+        <div class="filter-bar">
+          <input type="text" id="notesSearch" placeholder="제목 · 소유자 이메일 · 소유자 UID 검색">
+          <select id="notesStatus"><option value="all">전체 상태</option><option value="active">활성</option><option value="deleted">휴지통</option></select>
+          <select id="notesFlag"><option value="all">전체</option><option value="shared">공유됨</option><option value="realtime">실시간 편집 중</option><option value="forcedOpen">강제 개설</option><option value="locked">잠김</option><option value="public">외부 공개</option></select>
+        </div>
+        <div class="notes-admin-grid">
+          <div class="panel inner-panel"><div id="notesAdminList" class="notes-admin-list"></div></div>
+          <div class="panel inner-panel" id="noteDetail">
+            <div id="dEmpty" class="empty-state"><div class="empty-icon">🗂️</div><h3>노트를 선택해 주세요</h3><p>왼쪽 목록에서 노트를 선택하면 상세 · 편집 기록 · 제어 도구가 열려요.</p></div>
+            <div id="dBody" hidden>
+              <div class="detail-head">
+                <div class="detail-badges" id="dBadges"></div>
+                <h3 id="dTitle"></h3>
+                <p class="viewer-meta" id="dMeta"></p>
+              </div>
+              <div class="detail-actions" id="dActions">
+                <button class="btn-glass-primary btn-sm" id="btnAdminEdit">편집</button>
+                <button class="btn-glass btn-sm" id="btnAdminDeleteToggle">휴지통으로</button>
+                <button class="btn-glass btn-sm" id="btnAdminLockToggle">노트 잠금</button>
+                <button class="btn-glass btn-sm" id="btnAdminTransfer">소유권 이전</button>
+                <button class="btn-glass btn-sm" id="btnAdminShareToggle">공유 · 강제 공유</button>
+                <button class="btn-glass btn-sm" id="btnPublicLinkQuick">🌍 외부 링크 만들기</button>
+                <button class="btn-glass btn-sm" id="btnWatchLiveDetail" hidden>🟢 실시간 보기</button>
+                <button class="btn-glass-danger btn-sm" id="btnAdminKillSwitch">공유 전체 강제 해제 (Kill Switch)</button>
+              </div>
+              <div id="dAdminEditor" hidden>
+                <div class="editor-head"><label for="aeTitle">제목</label><input type="text" id="aeTitle" maxlength="200"></div>
+                <div class="editor-block"><div class="editor-block-head"><h3>섹션</h3><button class="btn-glass btn-sm" id="btnAeAddSection">＋ 섹션 추가</button></div><div id="aeSections" class="edit-sections"></div></div>
+                <div class="editor-block"><div class="editor-block-head"><h3>링크</h3><button class="btn-glass btn-sm" id="btnAeAddLink">＋ 링크 추가</button></div><div id="aeLinks" class="edit-links"></div></div>
+                <div class="status-message error" id="aeMsg" hidden></div>
+                <div class="viewer-actions"><button class="btn-glass-primary btn-sm" id="btnAeSave">관리자 저장</button><button class="btn-glass btn-sm" id="btnAeCancel">취소</button></div>
+              </div>
+              <div id="dContent" class="detail-content"></div>
+              <div id="dSharePanel" hidden>
+                <h4 class="sub-title">공유 · 강제 공유</h4>
+                <form id="dForceShareForm" class="share-form">
+                  <div class="field-group" style="flex:1 1 190px"><label for="dForceShareEmail">상대 이메일 또는 UID</label><input type="text" id="dForceShareEmail" placeholder="friend@example.com 또는 uid"></div>
+                  <div class="share-perms">
+                    <label class="check"><input type="checkbox" id="dFsPermView" checked disabled> 보기</label>
+                    <label class="check"><input type="checkbox" id="dFsPermEdit" checked> 편집</label>
+                    <label class="check"><input type="checkbox" id="dFsPermRealtime" checked> 실시간</label>
+                    <label class="check"><input type="checkbox" id="dFsPermDelete"> 삭제</label>
+                  </div>
+                  <button class="btn-glass-primary btn-sm" type="submit">강제 공유</button>
+                </form>
+                <div id="dShares" class="share-list"></div>
+              </div>
+              <h4 class="sub-title">편집 기록 타임라인 <span class="badge badge-indigo" id="dHistCount">0</span></h4>
+              <div id="historyTimeline" class="history-timeline"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 📡 실시간 세션 -->
+      <section class="admin-panel" id="tab-sessions" hidden>
+        <div class="rt-summary" id="rtSummary"></div>
+        <h4 class="sub-title">🟢 활성 세션 (<span id="sessionsActiveCount">0</span>)</h4>
+        <div id="sessionsActiveList" class="sessions-list"></div>
+        <h4 class="sub-title">🕘 최근 종료된 세션</h4>
+        <div id="sessionsEndedList" class="sessions-list"></div>
+      </section>
+
+      <!-- ✅ 공유 승인 대기 -->
+      <section class="admin-panel" id="tab-shareApprovals" hidden>
+        <div class="quick-toggle-row">
+          <label class="switch"><input type="checkbox" id="qaAutoApproveShare"><span class="switch-track"></span> 공유 요청 자동 승인</label>
+          <label class="switch"><input type="checkbox" id="qaAutoApproveShareChanges"><span class="switch-track"></span> 권한 변경 자동 승인</label>
+          <span class="muted-note" style="margin:0">기본값은 꺼짐(관리자 승인 필수)이에요.</span>
+        </div>
+        <h4 class="sub-title">새 공유 요청 (관리자 승인 대기)</h4>
+        <div id="shareApprovalQueue" class="approval-list"></div>
+        <h4 class="sub-title">권한 변경 요청 (재승인 대기)</h4>
+        <div id="permChangeQueue" class="approval-list"></div>
+      </section>
+
+      <!-- 🔗 공유 목록 · 강제 공유 -->
+      <section class="admin-panel" id="tab-shares" hidden>
+        <div class="two-col">
+          <div class="panel inner-panel">
+            <h3>강제 공유 (즉시 수락)</h3>
+            <form id="forceShareForm" class="stack-form">
+              <div class="field-group"><label for="fsNote">노트 선택</label><select id="fsNote"></select></div>
+              <div class="field-group"><label for="fsTarget">상대 이메일 또는 UID</label><input type="text" id="fsTarget" placeholder="friend@example.com 또는 uid"></div>
+              <div class="share-perms">
+                <label class="check"><input type="checkbox" id="fsPermView" checked disabled> 보기</label>
+                <label class="check"><input type="checkbox" id="fsPermEdit" checked> 편집</label>
+                <label class="check"><input type="checkbox" id="fsPermRealtime"> 실시간</label>
+                <label class="check"><input type="checkbox" id="fsPermDelete"> 삭제</label>
+              </div>
+              <button type="submit" class="btn-glass-primary btn-sm" id="btnForceShareTop">강제 공유</button>
+            </form>
+          </div>
+          <div class="panel inner-panel">
+            <h3>강제 공유 노트 개설</h3>
+            <form id="forceOpenForm" class="stack-form">
+              <div class="field-group"><label for="foTitle">노트 제목</label><input type="text" id="foTitle" placeholder="예: 공유 프로젝트 노트" maxlength="200"></div>
+              <div class="two-col-tight">
+                <div class="field-group"><label for="foOwner">소유자 (비우면 관리자 본인)</label><input type="text" id="foOwner" placeholder="owner@example.com 또는 uid"></div>
+                <div class="field-group"><label for="foCollabs">공동 편집자 (쉼표로 구분)</label><input type="text" id="foCollabs" placeholder="a@example.com, b@example.com"></div>
+              </div>
+              <div class="field-group"><label for="foBody">첫 섹션 내용 (선택)</label><textarea id="foBody" maxlength="20000" placeholder="첫 섹션 안내문…"></textarea></div>
+              <div class="share-perms">
+                <label class="check"><input type="checkbox" id="foPermView" checked disabled> 보기</label>
+                <label class="check"><input type="checkbox" id="foPermEdit" checked> 편집</label>
+                <label class="check"><input type="checkbox" id="foPermRealtime" checked> 실시간</label>
+                <label class="check"><input type="checkbox" id="foPermDelete" checked> 삭제</label>
+              </div>
+              <button type="submit" class="btn-glass-primary btn-sm" id="btnForceOpen">강제 공유 노트 개설</button>
+            </form>
+          </div>
+        </div>
+        <div class="filter-bar" style="margin-top:16px">
+          <input type="text" id="shareFilter" placeholder="노트 · 대상 · 상태 검색">
+          <select id="shareStatusFilter"><option value="all">전체 상태</option><option value="pending_admin">관리자 승인 대기</option><option value="pending_recipient">상대 수락 대기</option><option value="accepted">수락됨</option><option value="revoked">해제됨</option></select>
+        </div>
+        <div class="table-wrap" id="sharesTableWrap"><table class="grid" id="sharesTable"><thead><tr><th>노트</th><th>소유자</th><th>대상</th><th>상태</th><th>권한</th><th>변경 요청</th><th>갱신</th><th>관리</th></tr></thead><tbody id="sharesTbody"></tbody></table></div>
+      </section>
+
+      <!-- 🌍 외부 공개 링크 -->
+      <section class="admin-panel" id="tab-publicLinks" hidden>
+        <div class="panel inner-panel">
+          <h3>외부 공개 링크 만들기 (로그인 없이 접근)</h3>
+          <form id="plForm" class="stack-form">
+            <div class="two-col-tight">
+              <div class="field-group"><label for="plNote">노트 선택</label><select id="plNote"></select></div>
+              <div class="field-group"><label for="plSlug">주소 끝부분 (slug, 3~40자 영문·숫자·-·_)</label><input type="text" id="plSlug" placeholder="예: class-project-2026" maxlength="40"></div>
+            </div>
+            <div class="two-col-tight">
+              <div class="field-group"><label for="plExpires">만료 일시 (비우면 만료 없음)</label><input type="datetime-local" id="plExpires"></div>
+              <div class="share-perms" style="align-items:center;padding-bottom:0">
+                <label class="check"><input type="checkbox" id="plPermView" checked disabled> 보기</label>
+                <label class="check"><input type="checkbox" id="plPermEdit"> 편집</label>
+                <label class="check"><input type="checkbox" id="plPermRealtime"> 실시간 편집</label>
+              </div>
+            </div>
+            <div class="status-message error" id="plMsg" hidden></div>
+            <button type="submit" class="btn-glass-primary btn-sm" id="btnCreatePublicLink">외부 공개 링크 만들기</button>
+          </form>
+        </div>
+        <div class="table-wrap" style="margin-top:14px"><table class="grid" id="publicLinksTable"><thead><tr><th>Slug</th><th>노트</th><th>공개 URL</th><th>권한</th><th>상태</th><th>만료</th><th>관리</th></tr></thead><tbody id="publicLinksTbody"></tbody></table></div>
+      </section>
+
+      <!-- 👥 회원 · 가입 승인 -->
+      <section class="admin-panel" id="tab-users" hidden>
+        <div class="quick-toggle-row">
+          <label class="switch"><input type="checkbox" id="autoApproveToggle"><span class="switch-track"></span> 회원가입 자동 승인</label>
+          <span class="muted-note" style="margin:0">roles(역할)는 Firebase Console에서만 변경할 수 있어요. (규칙상 클라이언트 쓰기 불가)</span>
+        </div>
+        <h4 class="sub-title">가입 승인 대기 (<span id="pendingUsersCount">0</span>)</h4>
+        <div id="pendingQueue" class="approval-list"></div>
+        <h4 class="sub-title">회원 목록</h4>
+        <div class="table-wrap"><table class="grid" id="usersTable"><thead><tr><th>이메일</th><th>이름</th><th>권한</th><th>가입 상태</th><th>노트 / 한도</th><th>UID</th><th>관리</th></tr></thead><tbody id="usersTbody"></tbody></table></div>
+      </section>
+
+      <!-- 📈 한도 상향 요청 -->
+      <section class="admin-panel" id="tab-limitRequests" hidden>
+        <h4 class="sub-title">대기 중인 요청</h4>
+        <div id="limitReqPending" class="approval-list"></div>
+        <h4 class="sub-title">처리 완료된 요청</h4>
+        <div class="table-wrap"><table class="grid" id="limitReqDecidedTable"><thead><tr><th>이메일</th><th>요청</th><th>결과</th><th>처리</th><th>사유</th><th>관리자 메모</th></tr></thead><tbody id="limitReqDecidedTbody"></tbody></table></div>
+      </section>
+
+      <!-- 📊 전체 계정 표 -->
+      <section class="admin-panel" id="tab-accounts" hidden>
+        <div class="filter-bar">
+          <input type="text" id="accSearch" placeholder="이름 · 이메일 · UID · 관리자 메모 검색">
+          <select id="accRole"><option value="">전체 권한</option><option value="admin">관리자</option><option value="subadmin">부관리자</option><option value="user">일반 사용자</option></select>
+          <select id="accStatus"><option value="">전체 가입 상태</option><option value="approved">승인</option><option value="pending">대기</option><option value="rejected">거부</option></select>
+          <select id="accMod"><option value="">전체 제재 상태</option><option value="banned">차단</option><option value="timeout">타임아웃</option><option value="clean">정상</option></select>
+          <button class="btn-glass btn-sm" id="btnExportCsv">⬇ 전체 계정 CSV 내보내기 (Excel)</button>
+        </div>
+        <div class="panel inner-panel bulk-panel">
+          <div class="bulk-row">
+            <div class="bulk-title">일괄 노트 한도 편집 <span class="badge badge-slate" id="bulkPreview">0명 선택</span></div>
+            <select id="bulkMode"><option value="set">고정 값 설정</option><option value="adjust">±증감</option><option value="reset">기본값 복원 (-1)</option></select>
+            <input type="number" id="bulkValue" placeholder="값 / 증감" min="-500" max="500">
+            <button class="btn-glass-primary btn-sm" id="bulkApplyBtn">일괄 적용</button>
+          </div>
+          <div class="bulk-row">
+            <div class="bulk-title">일괄 실시간 한도 편집</div>
+            <select id="bulkRtPeriod"><option value="daily">일별</option><option value="weekly">주별</option><option value="monthly">월별</option><option value="sessionMinutes">세션 시간(분)</option></select>
+            <select id="bulkRtMode"><option value="set">고정 값 설정</option><option value="adjust">±증감</option><option value="reset">기본값 복원 (-1)</option></select>
+            <input type="number" id="bulkRtValue" placeholder="값 / 증감" min="-999" max="999">
+            <button class="btn-glass-primary btn-sm" id="bulkRtApplyBtn">일괄 적용</button>
+          </div>
+        </div>
+        <div class="table-wrap accounts-wrap"><table class="grid accounts-table" id="accountsTable">
+          <thead><tr>
+            <th class="acc-check-col"><input type="checkbox" id="accSelectAll" title="필터 결과 전체 선택"></th>
+            <th data-acc-sort="uid">UID</th><th data-acc-sort="displayName">이름</th><th data-acc-sort="email">이메일</th><th data-acc-sort="role">권한</th>
+            <th data-acc-sort="status">가입 상태</th><th data-acc-sort="notes">활성 노트</th><th data-acc-sort="limit">적용 한도</th><th data-acc-sort="override">개별 한도</th>
+            <th data-acc-sort="rt">실시간 한도</th><th data-acc-sort="mod">제재 상태</th><th data-acc-sort="createdAt">가입일</th><th data-acc-sort="lastAccess">최근 접속</th><th data-acc-sort="memo">관리자 메모</th>
+          </tr></thead>
+          <tbody id="accountsTbody"></tbody>
+        </table></div>
+      </section>
+
+      <!-- 🛡️ 권한 관리 -->
+      <section class="admin-panel" id="tab-perms" hidden>
+        <div class="status-message warn" id="permsEmptyBanner" hidden>
+          아직 permissions 문서가 없어요. <button class="btn-glass btn-xs" id="btnInitPerms">기본 권한 불러오기</button> 후 저장해 주세요. (기본값 없이는 일반 사용자가 노트를 만들 수 없어요)
+        </div>
+        <p class="muted-note" style="margin-top:0">admin &gt; subadmin &gt; user 계층 불변식 — 상위 권한이 꺼지면 하위 권한은 절대 켤 수 없어요. <b>admin 권한은 항상 켜짐(고정)</b>이며 끌 수 없습니다. 승인·로그·제재 권한은 일반 사용자(user)에게 위임할 수 없어요. 저장 시 관리자 비밀번호 재인증이 필요합니다.</p>
+        <div class="table-wrap"><table class="grid perm-matrix" id="permMatrix"></table></div>
+        <div class="viewer-actions">
+          <button class="btn-glass-primary btn-sm" id="btnSavePerms">권한 저장 (재인증 필요)</button>
+          <button class="btn-glass btn-sm" id="btnDefaultPerms">기본값 불러오기</button>
+        </div>
+      </section>
+
+      <!-- 🚫 UID 차단 · 타임아웃 -->
+      <section class="admin-panel" id="tab-uidMod" hidden>
+        <div class="panel inner-panel">
+          <h3>UID 제재 적용 (관리자 전용 · admin 계정은 차단 불가)</h3>
+          <form id="modUidForm" class="stack-form">
+            <div class="two-col-tight">
+              <div class="field-group"><label for="modUidTarget">대상 UID 또는 이메일</label><input type="text" id="modUidTarget" placeholder="uid 또는 email"></div>
+              <div class="field-group"><label for="modKind">제재 종류</label><select id="modKind"><option value="timeout">타임아웃</option><option value="ban">차단</option></select></div>
+            </div>
+            <div class="two-col-tight">
+              <div class="field-group"><label for="modPreset">기간</label><select id="modPreset"></select></div>
+              <div class="field-group"><label for="modCustomMinutes">직접 지정 (분, 선택)</label><input type="number" id="modCustomMinutes" min="1" max="525600" placeholder="비우면 위 기간 사용"></div>
+            </div>
+            <div class="field-group"><label for="modReason">사유</label><input type="text" id="modReason" maxlength="200" placeholder="예: 규칙 위반"></div>
+            <div class="status-message error" id="modMsg" hidden></div>
+            <button type="submit" class="btn-glass-danger btn-sm" id="btnModApply">제재 적용</button>
+          </form>
+        </div>
+        <h4 class="sub-title">UID 제재 현황</h4>
+        <div class="table-wrap"><table class="grid"><thead><tr><th>UID</th><th>이메일</th><th>권한</th><th>제재 상태</th><th>사유</th><th>개별 한도</th><th>관리자 메모</th><th>관리</th></tr></thead><tbody id="uidModTbody"></tbody></table></div>
+      </section>
+
+      <!-- 🌐 IP 차단 · 타임아웃 -->
+      <section class="admin-panel" id="tab-ipMod" hidden>
+        <div class="panel inner-panel">
+          <h3>IP 제재 적용 (관리자 전용 · 클라이언트는 api.ipify.org 2.5초 조회 후 차단 화면)</h3>
+          <form id="ipForm" class="stack-form">
+            <div class="two-col-tight">
+              <div class="field-group"><label for="ipAddr">IP 주소 (IPv4 또는 IPv6)</label><input type="text" id="ipAddr" placeholder="예: 203.0.113.9"></div>
+              <div class="field-group"><label for="ipKind">제재 종류</label><select id="ipKind"><option value="timeout">타임아웃</option><option value="ban">차단</option></select></div>
+            </div>
+            <div class="two-col-tight">
+              <div class="field-group"><label for="ipPreset">기간</label><select id="ipPreset"></select></div>
+              <div class="field-group"><label for="ipCustomMinutes">직접 지정 (분, 선택)</label><input type="number" id="ipCustomMinutes" min="1" max="525600"></div>
+            </div>
+            <div class="field-group"><label for="ipReason">사유</label><input type="text" id="ipReason" maxlength="200" placeholder="예: 비정상 접근"></div>
+            <div class="status-message error" id="ipMsg" hidden></div>
+            <button type="submit" class="btn-glass-danger btn-sm" id="btnIpApply">IP 제재 적용</button>
+          </form>
+        </div>
+        <h4 class="sub-title">IP 제재 현황</h4>
+        <div class="table-wrap"><table class="grid"><thead><tr><th>IP</th><th>IP 키</th><th>제재 상태</th><th>사유</th><th>만료</th><th>관리</th></tr></thead><tbody id="ipBanTbody"></tbody></table></div>
+      </section>
+
+      <!-- 📈 접속 기록 -->
+      <section class="admin-panel" id="tab-access" hidden>
+        <div class="filter-bar">
+          <input type="text" id="accessSearch" placeholder="이메일 · UID · 경로 · IP 검색">
+          <select id="accessEvent"><option value="">전체 이벤트</option></select>
+        </div>
+        <div class="table-wrap"><table class="grid"><thead><tr><th>시각</th><th>이벤트</th><th>이메일</th><th>권한</th><th>경로</th><th>화면</th><th>IP</th><th>UA</th></tr></thead><tbody id="accessTbody"></tbody></table></div>
+      </section>
+
+      <!-- 📋 운영 로그 -->
+      <section class="admin-panel" id="tab-logs" hidden>
+        <div class="filter-bar">
+          <input type="text" id="logSearch" placeholder="이벤트 · 행위자 · 대상 · 상세 검색">
+          <select id="logEvent"><option value="">전체 이벤트</option></select>
+        </div>
+        <div class="table-wrap"><table class="grid"><thead><tr><th>시각</th><th>이벤트</th><th>행위자</th><th>대상</th><th>노트</th><th>상세</th><th>비고</th></tr></thead><tbody id="logsTbody"></tbody></table></div>
+      </section>
+
+      <!-- ⚙️ 시스템 설정 -->
+      <section class="admin-panel" id="tab-settings" hidden>
+        <div class="two-col">
+          <div class="panel inner-panel">
+            <h3>노트 한도</h3>
+            <div class="field-group"><label for="setMaxNotes">기본 최대 노트 개수 (1~500)</label><input type="number" id="setMaxNotes" min="1" max="500"></div>
+            <div class="viewer-actions" style="margin-top:10px"><button class="btn-glass-primary btn-sm" id="btnSaveMaxNotes">저장</button></div>
+            <h3 style="margin-top:22px">실시간 편집 한도 (기본값 · -1 = 무제한, 0 = 금지)</h3>
+            <div class="four-col">
+              <div class="field-group"><label for="rlDaily">일별</label><input type="number" id="rlDaily" min="-1" max="999"></div>
+              <div class="field-group"><label for="rlWeekly">주별</label><input type="number" id="rlWeekly" min="-1" max="999"></div>
+              <div class="field-group"><label for="rlMonthly">월별</label><input type="number" id="rlMonthly" min="-1" max="999"></div>
+              <div class="field-group"><label for="rlSessionMinutes">세션 시간(분)</label><input type="number" id="rlSessionMinutes" min="-1" max="480"></div>
+            </div>
+            <div class="viewer-actions" style="margin-top:10px"><button class="btn-glass-primary btn-sm" id="btnSaveRealtimeLimits">실시간 한도 저장</button></div>
+          </div>
+          <div class="panel inner-panel">
+            <h3>승인 · 점검 모드</h3>
+            <div class="stack-form">
+              <label class="switch"><input type="checkbox" id="setAutoApprove"><span class="switch-track"></span> 회원가입 자동 승인 <span class="muted-note" style="margin:0">(기본 OFF)</span></label>
+              <div><button class="btn-glass btn-sm" id="btnSaveAutoApprove">회원가입 자동 승인 저장</button></div>
+              <label class="switch"><input type="checkbox" id="setAutoApproveShare"><span class="switch-track"></span> 공유 요청 자동 승인 <span class="muted-note" style="margin:0">(기본 OFF)</span></label>
+              <div><button class="btn-glass btn-sm" id="btnSaveAutoApproveShare">공유 자동 승인 저장</button></div>
+              <label class="switch"><input type="checkbox" id="setAutoApproveChange"><span class="switch-track"></span> 공유 권한 변경 자동 승인 <span class="muted-note" style="margin:0">(기본 OFF)</span></label>
+              <div><button class="btn-glass btn-sm" id="btnSaveAutoApproveChange">권한 변경 자동 승인 저장</button></div>
+              <label class="switch"><input type="checkbox" id="setMaintToggle"><span class="switch-track"></span> 긴급 점검 (전체 읽기 전용) 모드</label>
+              <input type="text" id="setMaintMsg" maxlength="200" placeholder="점검 안내 문구 (선택)">
+              <div><button class="btn-glass-danger btn-sm" id="btnSaveMaintenance">점검 모드 저장</button></div>
+            </div>
+            <h3 style="margin-top:22px">Firebase Console 체크리스트</h3>
+            <ul class="checklist">
+              <li>Realtime Database 규칙 탭에 <span class="mono">database.rules.json</span> 전체를 게시</li>
+              <li>Authentication → Sign-in method → Email/Password 사용 설정</li>
+              <li>역할(<span class="mono">roles/{uid}</span>)은 Console 데이터 탭에서만 편집 (규칙상 쓰기 불가)</li>
+              <li>관리자 uid 등록: <span class="mono">roles/{uid}: "admin"</span>, 나머지 <span class="mono">subadmin</span> / <span class="mono">user</span></li>
+              <li>호스팅: GitHub Pages 루트 + <span class="mono">/admin/</span> + <span class="mono">/share/</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+  <footer class="footer"><span>Personal Note — 관리자 패널</span><span>모든 관리 동작은 운영 로그(adminLogs)에 append-only로 기록됩니다.</span></footer>
+</div>
+<div id="toastHost" class="toast-host"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="../js/firebase-config.js"></script>
+<script src="../js/common.js"></script>
+<script src="admin.js"></script>
+</body>
+</html>

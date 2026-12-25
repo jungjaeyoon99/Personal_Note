@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal Note — 내 노트</title>
+  <meta name="description" content="Personal Note — 개인 노트, 섹션·링크, 실시간 협업 편집, 관리자 승인 공유">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark">📝</span> Personal Note</a>
+    <div class="user-bar" id="userBar" hidden>
+      <span class="user-email" id="userEmail"></span>
+      <span class="role-badge" id="roleBadge"></span>
+      <button class="btn-glass btn-glass-quiet btn-sm" id="btnAdminPanel" hidden>관리자 패널</button>
+      <button class="btn-glass btn-glass-quiet btn-sm" id="btnLogout">로그아웃</button>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <!-- 로딩 -->
+    <section id="viewLoading" class="panel loading-panel">
+      <div class="spinner"></div>
+      <p class="muted-note" style="text-align:center">불러오는 중…</p>
+    </section>
+
+    <!-- Firebase 설정 안내 -->
+    <section id="viewConfig" class="panel config-panel" hidden>
+      <p class="eyebrow">SETUP</p>
+      <h2>Firebase 설정이 필요해요</h2>
+      <p class="hero-description">아직 <span class="mono">js/firebase-config.js</span> 에 Firebase 웹 앱 구성이 입력되지 않았어요.<br>
+      Firebase Console → 프로젝트 설정 → 내 앱(웹) → SDK 구성의 <b>구성 스니펫</b>을 <span class="mono">js/firebase-config.js</span> 에 붙여넣고,
+      <span class="mono">database.rules.json</span> 을 Realtime Database 규칙 탭에 게시해 주세요.</p>
+      <p class="muted-note">Email/Password 로그인을 사용 설정하고, Realtime Database를 만들어야 합니다.</p>
+    </section>
+
+    <!-- 로그인 / 회원가입 -->
+    <section id="viewAuth" hidden>
+      <div class="login-layout">
+        <div class="hero-copy">
+          <p class="eyebrow">PERSONAL NOTE</p>
+          <h1>내 생각을,<br><span>한곳에</span> 차곡차곡.</h1>
+          <p class="hero-description">여러 개의 노트에 섹션과 링크를 정리하고, 필요하면 이메일로 공유해 함께 편집해요. 실시간 협업 편집과 모든 편집 기록은 관리자 승인 아래 안전하게 보관됩니다.</p>
+        </div>
+        <div class="panel login-panel">
+          <div class="auth-switch" role="tablist">
+            <button type="button" class="tab-glass active" id="authTabLogin" data-authmode="login">로그인</button>
+            <button type="button" class="tab-glass" id="authTabSignup" data-authmode="signup">회원가입</button>
+          </div>
+          <div class="panel-heading" style="margin-top:18px">
+            <h2 id="authPanelTitle">다시 오신 걸 환영해요</h2>
+            <p class="hero-description" id="authPanelDesc">이메일과 비밀번호로 로그인하세요.</p>
+          </div>
+          <div class="status-message error" id="authMsg" hidden></div>
+          <form id="authForm" class="stack-form" autocomplete="on">
+            <div class="field-group" id="authNameGroup" hidden>
+              <label for="authName">이름 (표시용)</label>
+              <input type="text" id="authName" placeholder="예: 홍길동" maxlength="30" autocomplete="name">
+            </div>
+            <div class="field-group">
+              <label for="authEmail">이메일</label>
+              <input type="email" id="authEmail" placeholder="name@example.com" required autocomplete="email">
+            </div>
+            <div class="field-group">
+              <label for="authPassword">비밀번호</label>
+              <input type="password" id="authPassword" placeholder="6자 이상" required minlength="6" autocomplete="current-password">
+            </div>
+            <button type="submit" class="btn-glass-primary btn-full" id="btnAuthSubmit">로그인</button>
+          </form>
+          <p class="muted-note">회원가입 후에는 관리자 승인이 필요해요. 가입이 승인되면 노트를 만들고 공유할 수 있어요.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 승인 대기 -->
+    <section id="viewPending" class="panel status-panel" hidden>
+      <div class="status-icon">⏳</div>
+      <h2>회원가입 승인을 기다리고 있어요</h2>
+      <p class="hero-description">관리자가 가입을 승인하면 노트를 만들고 공유할 수 있어요. 승인되면 이 화면이 자동으로 바뀝니다.</p>
+      <p class="muted-note">가입 이메일: <span id="pendingEmail" class="mono"></span></p>
+    </section>
+
+    <!-- 거부됨 -->
+    <section id="viewRejected" class="panel status-panel" hidden>
+      <div class="status-icon">🚫</div>
+      <h2>회원가입이 거부되었어요</h2>
+      <p class="hero-description">관리자가 가입 요청을 거부했습니다. 잘못되었다고 생각되면 관리자에게 문의해 주세요.</p>
+      <p class="muted-note">계정 이메일: <span id="rejectedEmail" class="mono"></span></p>
+    </section>
+
+    <!-- 워크스페이스 -->
+    <section id="viewWorkspace" hidden>
+      <div class="maintenance-banner" id="maintenanceBanner" hidden>🛠️ <span id="maintenanceText">현재 긴급 점검(읽기 전용) 모드입니다. 관리자만 편집할 수 있어요.</span></div>
+      <div class="dashboard-intro">
+        <div>
+          <p class="eyebrow">MY WORKSPACE</p>
+          <h1>내 노트</h1>
+          <p class="hero-description">노트에 섹션과 링크를 정리하고, 관리자 승인을 받아 공유해 보세요.</p>
+        </div>
+        <div class="intro-side">
+          <span class="scope-chip" id="noteCapChip">0 / 10</span>
+          <button class="btn-glass-primary" id="btnNewNote">＋ 새 노트</button>
+        </div>
+      </div>
+      <div class="limit-bar" id="limitBar" hidden>
+        <span class="limit-text" id="limitInfo"></span>
+        <button class="btn-glass btn-sm" id="btnRequestLimit">노트 개수 상향 요청</button>
+        <span class="badge badge-amber" id="pendingLimitNote" hidden>상향 요청 대기 중</span>
+      </div>
+      <div class="rt-quota-bar" id="rtQuotaBar"></div>
+
+      <div class="workspace-tabs" role="tablist">
+        <button type="button" class="tab-glass active" data-wstab="mine">내 노트 <span class="count-pill" id="cntMine">0</span></button>
+        <button type="button" class="tab-glass" data-wstab="shared">공유받은 노트 <span class="count-pill" id="cntShared">0</span></button>
+        <button type="button" class="tab-glass" data-wstab="inbox">받은 공유 요청 <span class="count-pill" id="cntInbox">0</span></button>
+        <button type="button" class="tab-glass" data-wstab="trash">휴지통 <span class="count-pill" id="cntTrash">0</span></button>
+      </div>
+
+      <div class="panel inbox-panel" id="inboxPanel" hidden>
+        <h3>받은 공유 요청</h3>
+        <p class="muted-note" style="margin:0 0 12px">관리자의 승인을 통과한 공유 요청만 여기에 표시돼요.</p>
+        <div id="inboxList" class="inbox-list"></div>
+      </div>
+
+      <div class="workspace-grid">
+        <aside class="panel note-list-panel" id="noteListPanel">
+          <div id="noteList" class="note-list"></div>
+          <div id="noteListEmpty" class="empty-state" hidden>
+            <div class="empty-icon">📝</div>
+            <h3>아직 노트가 없어요</h3>
+            <p>‘＋ 새 노트’로 첫 노트를 만들어 보세요.</p>
+          </div>
+        </aside>
+
+        <section class="panel note-panel" id="notePanel">
+          <div id="noteEmpty" class="empty-state">
+            <div class="empty-icon">🗒️</div>
+            <h3>노트를 선택해 주세요</h3>
+            <p>왼쪽 목록에서 노트를 열면 내용과 링크를 볼 수 있어요.</p>
+          </div>
+
+          <div id="noteViewer" hidden>
+            <div class="viewer-head">
+              <div class="viewer-title-wrap">
+                <span class="badge badge-slate" id="viewerOwnershipBadge" hidden>공유받음</span>
+                <span class="badge badge-violet" id="viewerForcedBadge" hidden>강제 공유</span>
+                <span class="badge badge-red" id="viewerLockedBadge" hidden>🔒 잠김</span>
+                <span class="badge badge-indigo" id="viewerPublicBadge" hidden>🌍 외부 공개</span>
+                <span class="badge badge-amber" id="viewerRtBadge" hidden>실시간 편집 중</span>
+              </div>
+              <h2 id="viewerTitle"></h2>
+              <p class="viewer-meta" id="viewerMeta"></p>
+            </div>
+            <div class="rt-banner" id="viewerRtBanner" hidden>
+              <span>🟢 다른 사람이 실시간 편집 중이에요.</span>
+              <button class="btn-glass btn-glass-primary btn-sm" id="btnJoinRealtime">실시간 편집 참여</button>
+            </div>
+            <div class="presence-row" id="viewerPresence"></div>
+            <div id="viewerSections" class="viewer-sections"></div>
+            <div id="viewerLinksWrap" class="viewer-links-wrap">
+              <h3>🔗 링크</h3>
+              <div id="viewerLinks" class="viewer-links"></div>
+            </div>
+            <div class="viewer-actions" id="viewerActions">
+              <button class="btn-glass-primary" id="btnEditNote">편집</button>
+              <button class="btn-glass" id="btnRealtimeStart">실시간 편집 시작</button>
+              <button class="btn-glass" id="btnSharePanel">공유 관리</button>
+              <button class="btn-glass-danger" id="btnDeleteNote">휴지통으로</button>
+              <button class="btn-glass-success" id="btnRestoreNote" hidden>복구</button>
+              <button class="btn-glass btn-sm" id="btnAdminHistory" hidden>편집 기록 보기</button>
+            </div>
+            <p class="inline-hint" id="viewerPermHint" hidden></p>
+
+            <div class="share-section" id="shareSection" hidden>
+              <div class="share-head"><h3>공유 관리</h3><button class="btn-glass btn-xs" id="btnShareClose">닫기</button></div>
+              <form id="shareInviteForm" class="share-form">
+                <div class="field-group" style="flex:1 1 200px">
+                  <label for="shareEmail">상대 이메일</label>
+                  <input type="email" id="shareEmail" placeholder="friend@example.com">
+                </div>
+                <div class="share-perms">
+                  <label class="check"><input type="checkbox" id="permView" checked disabled> 보기</label>
+                  <label class="check"><input type="checkbox" id="permEdit"> 편집</label>
+                  <label class="check"><input type="checkbox" id="permRealtime"> 실시간</label>
+                  <label class="check"><input type="checkbox" id="permDelete"> 삭제</label>
+                </div>
+                <button type="submit" class="btn-glass-primary" id="btnShareInvite">공유 요청</button>
+              </form>
+              <p class="muted-note" id="shareApprovalNote" style="margin-top:6px">공유 요청은 관리자 승인 후 상대에게 전달돼요. ‘실시간’은 ‘편집’을 포함해요.</p>
+              <div id="shareList" class="share-list"></div>
+            </div>
+          </div>
+
+          <div id="noteEditor" hidden>
+            <div class="rt-toolbar" id="rtToolbar" hidden>
+              <span class="rt-chip" id="rtCountdown" hidden>⏱ 남은 시간 --:--</span>
+              <span class="presence-row" id="rtPresence"></span>
+              <button class="btn-glass-danger btn-sm" id="btnRtEnd">실시간 편집 종료 및 기록 저장</button>
+            </div>
+            <div class="editor-head">
+              <label for="editTitle">제목</label>
+              <input type="text" id="editTitle" placeholder="노트 제목" maxlength="200">
+            </div>
+            <div class="editor-block">
+              <div class="editor-block-head"><h3>섹션</h3><button class="btn-glass btn-sm" id="btnAddSection">＋ 섹션 추가</button></div>
+              <div id="editSections" class="edit-sections"></div>
+            </div>
+            <div class="editor-block">
+              <div class="editor-block-head"><h3>링크</h3><button class="btn-glass btn-sm" id="btnAddLink">＋ 링크 추가</button></div>
+              <div id="editLinks" class="edit-links"></div>
+              <p class="muted-note" style="margin-top:6px">링크 주소는 http:// 또는 https:// 로 시작해야 해요. (javascript:·data: 주소는 저장되지 않아요)</p>
+            </div>
+            <div class="status-message error" id="editMsg" hidden></div>
+            <div class="viewer-actions">
+              <button class="btn-glass-primary" id="btnSaveNote">저장</button>
+              <button class="btn-glass" id="btnCancelEdit">취소</button>
+              <button class="btn-glass" id="btnRealtimeStartInEditor" hidden>실시간 편집 시작</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Personal Note — jjy0205.site</span>
+    <span>관리자 승인 공유 · 실시간 협업 편집 · 모든 편집 기록 보관</span>
+  </footer>
+</div>
+
+<!-- 차단/타임아웃 전체 오버레이 -->
+<div class="mod-overlay" id="modOverlay" hidden>
+  <div class="panel mod-panel">
+    <div class="status-icon" id="modOverlayIcon">🚫</div>
+    <h2 id="modOverlayTitle">이용이 제한되었습니다</h2>
+    <p class="hero-description" id="modOverlayReason"></p>
+    <p class="mod-remaining" id="modOverlayRemaining"></p>
+    <button class="btn-glass btn-sm" id="btnModLogout">로그아웃</button>
+  </div>
+</div>
+
+<div id="toastHost" class="toast-host"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/common.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

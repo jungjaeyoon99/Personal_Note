@@ -1,1 +1,86 @@
-# Personal_Note
+# 📝 Personal Note
+
+개인 노트 웹 앱 — 여러 개의 노트에 **섹션 · 링크**를 정리하고, 이메일로 공유(관리자 승인제)하고, **실시간 협업 편집**을 하며, 모든 편집 기록을 **관리자만** 열람할 수 있는 Firebase 기반 웹 앱입니다.
+
+- 로그인/회원가입: Firebase Auth (Email/Password) · 가입 승인제(관리자 승인 / 자동 승인 토글 / admin 첫 로그인 본인 승인)
+- 스타일: `link.jjy0205.site` 팔레트 + **Liquid Glass 버튼** (`.btn-glass`, `.btn-glass-primary`, `.btn-glass-danger`, `.btn-glass-success`, `.btn-glass-quiet`)
+- 데이터: Firebase Realtime Database + `database.rules.json` (규칙 단일 진실 소스, `scripts/build_rules.py` 로 생성)
+
+## 화면
+
+| 경로 | 설명 |
+| --- | --- |
+| `/` | 로그인 · 회원가입 · 워크스페이스 (내 노트 / 공유받은 노트 / 받은 공유 요청 / 휴지통) |
+| `/admin/` | 관리자 패널 (**admin 역할 전용**, 그룹형 15개 탭) |
+| `/share/?p={slug}` | 외부 공개 링크 게스트 페이지 (로그인 없이 보기/편집/실시간, 링크 권한·만료·해제 적용) |
+
+## 주요 기능
+
+- **노트**: 여러 노트(개수 한도 `settings/maxNotesPerUser`, 기본 10 · 관리자 예외), 섹션 추가/편집/순서(↑↓)/소프트 삭제·복구, 링크 추가/편집/순서/소프트 삭제·복구 (`http://`·`https://` 만 허용 — `javascript:` / `data:` 차단)
+- **소프트 삭제 전용**: 노트·섹션·링크·공유·초대·실시간 초안 모두 `deleted:true`(+`deletedAt`,`deletedBy`)만 사용, 하드 삭제 없음 (규칙에서 `newData.exists()` 로 강제)
+- **편집 기록 `noteHistory`**: **관리자만 읽기 가능**, append-only(수정·삭제 불가). 일반 저장은 매번 `revNumber+1` 과 before/after 스냅샷 전체 기록. 실시간 편집은 진행 중 기록을 쌓지 않고 종료 시 **정확히 1개**의 `editType:"realtime"` 기록(baseSnapshot=시작 전, after=종료 시점, 시작자/종료자/참여자/stopReason)을 남김
+- **실시간 협업**: `실시간 편집 시작 / 종료 및 기록 저장`, 320ms 디바운스로 `realtimeDrafts/{noteId}/live` 동기화, `realtimePresence` 로 참여자 표시, 세션 시간 제한(`sessionMinutes`) 카운트다운·만료 시 자동 저장 종료, 일/주/월 사용량 쿼터(`realtimeUsage`), 관리자 강제 중지(저장 후 중지 / 저장 없이 중지), 관리자 실시간 보기(관찰)·직접 참여(공동 편집)
+- **이메일 공유(요청→승인→수락)**: 소유자가 요청 → `pending_admin` → **관리자 승인**(권한 조정 가능) → `pending_recipient` → 상대 수락(`accepted`) → 공유 편집. 반려/거절/해제/재요청, 권한 변경(기본은 재승인 대기 `pendingPerms`/`changeStatus`, `autoApproveShareChanges` 토글 시 즉시 적용), `autoApproveShare` 토글
+- **관리자 강제 공유/해제**: 어떤 노트든 즉시 `accepted + forced:true` 강제 공유, 언제든 강제 해제(`revoked + forcedRevoke`), **강제 공유 노트 개설**(소유자·공동 편집자 지정), **공유 전체 강제 해제(Kill Switch)**, **소유권 이전**(이전 소유자 유지/제거)
+- **관리자 패널 탭(15)**: 📊 개요 · 📝 전체 노트(검색/상세/편집/잠금/소유권 이전/전체 편집 기록 타임라인 before↔after diff) · 📡 실시간 세션 · ✅ 공유 승인 대기 · 🔗 공유 목록·강제 공유 · 🌍 외부 공개 링크 · 👥 회원·가입 승인 · 📈 한도 상향 요청 · 📊 전체 계정 표(정렬·검색·다중 선택 일괄 한도 편집·CSV(Excel) 내보내기·인라인 메모/한도 편집) · 🛡️ 권한 관리(재인증) · 🚫 UID 차단·타임아웃 · 🌐 IP 차단·타임아웃 · 📈 접속 기록 · 📋 운영 로그 · ⚙️ 시스템 설정
+- **안전장치**: `roles/{uid}` 는 규칙상 `.write:false` (Firebase Console 전용), admin 계정 차단/타임아웃 불가(anti-lockout), `subadmin` 은 권한 매트릭스(`permissions`)로만 제한(노트·기록 읽기 불가), 점검 모드(읽기 전용), 권한 변경 시 비밀번호 재인증, `adminLogs`/`accessLogs` append-only 감사 기록
+
+## 파일 구조
+
+```
+index.html               워크스페이스
+admin/index.html         관리자 패널
+share/index.html         외부 공개 링크 게스트 페이지
+css/base.css             팔레트 + Liquid Glass 버튼 + 공통 컴포넌트
+css/app.css              워크스페이스/뷰어/편집기/모달
+css/admin.css            관리자 패널
+js/firebase-config.js    ← Firebase 구성 붙여넣는 곳
+js/common.js             공통 유틸 (설정 감지, 권한, 모더레이션, 로그, 포맷)
+js/app.js                워크스페이스 로직
+admin/admin.js           관리자 패널 로직
+js/share.js              게스트 페이지 로직
+database.rules.json      RTDB 보안 규칙 (build_rules.py 로 생성)
+scripts/build_rules.py   규칙 생성기
+scripts/rule_engine.js   RTDB 규칙 평가 엔진(테스트용, 실제 규칙 파일 그대로 평가)
+scripts/mock_firebase.js 로컬 목 Firebase SDK (127.0.0.1 전용 · 실제 DB 접근 0)
+scripts/check_rules.js   규칙 정적 린트 + 역할별 권한 매트릭스/권한상승/하드삭제 검증
+scripts/ui_smoke.py      Playwright UI 스모크 (역할별 전체 흐름 + 스크린샷)
+```
+
+## Firebase Console 설정 체크리스트
+
+1. **Realtime Database** 생성 후 **규칙** 탭에 `database.rules.json` 전체를 붙여넣고 게시.
+2. **Authentication → Sign-in method → Email/Password** 사용 설정.
+3. **역할 지정은 Console 데이터 탭에서만** (규칙상 클라이언트 쓰기 불가):
+   - 관리자: `roles/{uid}: "admin"`
+   - 부관리자(선택): `roles/{uid}: "subadmin"`
+   - 일반 사용자: 항목 없음 또는 `"user"`
+   - 완전 초기화 시: `permissions` 노드를 만들고,
+     ```json
+     {
+       "admin": { "createNote": true, "editOwnNote": true, "deleteOwnNote": true, "shareNote": true, "realtimeEdit": true, "approveSignup": true, "viewAccessLogs": true, "viewAuditLogs": true, "timeoutUser": true, "banUser": true },
+       "subadmin": { "createNote": true, "editOwnNote": true, "deleteOwnNote": true, "shareNote": true, "realtimeEdit": true, "approveSignup": false, "viewAccessLogs": false, "viewAuditLogs": false, "timeoutUser": false, "banUser": false },
+       "user": { "createNote": true, "editOwnNote": true, "deleteOwnNote": true, "shareNote": true, "realtimeEdit": true, "approveSignup": false, "viewAccessLogs": false, "viewAuditLogs": false, "timeoutUser": false, "banUser": false }
+     }
+     ```
+     (또는 관리자 패널 → 🛡️ 권한 관리 → “기본 권한 불러오기” → 저장)
+4. **`js/firebase-config.js`** 에 Console의 Firebase 구성 스니펫을 붙여넣기. 아래 둘 다 자동 인식:
+   - `window.NOTE_FIREBASE_CONFIG = { ... };`
+   - `const firebaseConfig = { ... };` (원본 스니펫 그대로)
+5. (선택) `settings` 기본값 — 관리자 패널 ⚙️ 시스템 설정에서 저장하거나 Console 에서:
+   ```json
+   { "maxNotesPerUser": 10, "autoApproveSignup": false, "autoApproveShare": false, "autoApproveShareChanges": false,
+     "maintenanceMode": false, "maintenanceMessage": "",
+     "realtimeLimits": { "daily": 20, "weekly": 60, "monthly": 200, "sessionMinutes": 30 } }
+   ```
+6. **호스팅**: GitHub Pages 루트(+`/admin/`, `/share/`). 외부 공개 링크 URL 은 `https://<호스트>/share/?p=<slug>` 형태.
+
+## 테스트 (실제 DB 접근 없음 · 127.0.0.1 로컬 목)
+
+```bash
+# 규칙 검증 (database.rules.json 정적 린트 + 역할별 매트릭스)
+node scripts/check_rules.js
+
+# UI 스모크 (Playwright · 목 Firebase 가 실제 database.rules.json 을 그대로 평가)
+python3 scripts/ui_smoke.py
+```

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal Note — 공유 노트</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="../css/base.css">
+  <link rel="stylesheet" href="../css/app.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <a class="brand" href="../"><span class="brand-mark">🌍</span> Personal Note <span class="role-badge role-guest" style="margin-left:4px">공유 링크</span></a>
+    <div class="user-bar"><span class="role-badge role-guest" id="guestBadge">게스트</span></div>
+  </header>
+  <main class="main-content">
+    <section id="shareLoading" class="panel loading-panel"><div class="spinner"></div><p class="muted-note">공유 노트를 불러오는 중…</p></section>
+    <section id="viewConfig" class="panel config-panel" hidden>
+      <h2>Firebase 설정이 필요해요</h2>
+      <p class="hero-description"><span class="mono">js/firebase-config.js</span> 에 Firebase 구성을 입력해 주세요.</p>
+    </section>
+    <section id="shareInvalid" class="panel status-panel" hidden>
+      <div class="status-icon">🔗</div>
+      <h2 id="shareInvalidTitle">공유 링크를 찾을 수 없어요</h2>
+      <p class="hero-description" id="shareInvalidMsg"></p>
+      <p class="muted-note">링크 주소가 잘못되었거나, 해제되었거나, 만료되었을 수 있어요.</p>
+    </section>
+    <section id="shareView" class="panel status-panel" style="text-align:left;max-width:900px" hidden>
+      <p class="eyebrow">SHARED NOTE</p>
+      <div class="viewer-title-wrap" id="svBadges"></div>
+      <h2 id="svTitle" style="font-size:clamp(26px,4vw,36px);margin:8px 0 6px"></h2>
+      <p class="viewer-meta" id="svMeta"></p>
+      <div class="rt-banner" id="svRtBanner" hidden>
+        <span>🟢 실시간 편집이 진행 중이에요.</span>
+        <button class="btn-glass btn-glass-primary btn-sm" id="btnSvJoin">실시간 편집 참여</button>
+      </div>
+      <div class="presence-row" id="svPresence" style="margin-bottom:8px"></div>
+      <div id="svSections"></div>
+      <div id="svLinksWrap" class="viewer-links-wrap"><h3>🔗 링크</h3><div id="svLinks" class="viewer-links"></div></div>
+      <div class="viewer-actions" id="svActions">
+        <button class="btn-glass-primary" id="btnSvEdit" hidden>편집</button>
+        <button class="btn-glass" id="btnSvRtStart" hidden>실시간 편집 시작</button>
+      </div>
+      <p class="inline-hint" id="svHint" hidden></p>
+
+      <div id="svEditor" hidden>
+        <div class="rt-toolbar" id="svRtToolbar" hidden>
+          <span class="rt-chip" id="svCountdown" hidden>⏱ 남은 시간 --:--</span>
+          <span class="presence-row" id="svRtPresence"></span>
+          <button class="btn-glass-danger btn-sm" id="btnSvRtEnd">실시간 편집 종료 및 기록 저장</button>
+        </div>
+        <div class="editor-head"><label for="svEditTitle">제목</label><input type="text" id="svEditTitle" maxlength="200"></div>
+        <div class="editor-block"><div class="editor-block-head"><h3>섹션</h3><button class="btn-glass btn-sm" id="btnSvAddSection">＋ 섹션 추가</button></div><div id="svEditSections" class="edit-sections"></div></div>
+        <div class="editor-block"><div class="editor-block-head"><h3>링크</h3><button class="btn-glass btn-sm" id="btnSvAddLink">＋ 링크 추가</button></div><div id="svEditLinks" class="edit-links"></div></div>
+        <div class="status-message error" id="svEditMsg" hidden></div>
+        <div class="viewer-actions">
+          <button class="btn-glass-primary" id="btnSvSave">저장</button>
+          <button class="btn-glass" id="btnSvCancel">닫기</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="footer"><span>Personal Note — 외부 공유 링크</span><span>로그인 없이 열람 · 권한에 따라 편집/실시간 편집</span></footer>
+</div>
+
+<div class="mod-overlay" id="svBlocked" hidden>
+  <div class="panel mod-panel">
+    <div class="status-icon">🚫</div>
+    <h2 id="svBlockedTitle">이용이 제한되었습니다</h2>
+    <p class="hero-description" id="svBlockedReason"></p>
+    <p class="mod-remaining" id="svBlockedRemaining"></p>
+  </div>
+</div>
+<div id="toastHost" class="toast-host"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="../js/firebase-config.js"></script>
+<script src="../js/common.js"></script>
+<script src="../js/share.js"></script>
+</body>
+</html>
