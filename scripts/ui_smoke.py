@@ -818,13 +818,33 @@ def main():
             clear_denied(pu)
             no_denied(pu, "note cap + limit request")
 
-            # ── 공유 요청 (owner → other): pending_admin ──
+            # ── 공유 요청 (owner → other): pending_admin — 단일 '공유' 모달에서 초대 · 내보내기 모두 ──
             pu.click('.tab-glass[data-wstab="mine"]')
             pu.wait_for_selector('[data-note="n-user1"]')
             pu.click('[data-note="n-user1"]')
             pu.wait_for_selector("#noteViewer:not([hidden])")
-            pu.click("#btnSharePanel")
+            # (a) 뷰어 툴바에 별도 내보내기 버튼 4종이 없어지고 공유 버튼 하나만 남았다
+            C.check("viewer toolbar: separate export buttons removed (no btnExportMd/Txt/Copy/Print in #viewerTools or page while modal closed, no btnSharePanel)",
+                    pu.locator("#viewerTools #btnExportMd, #viewerTools #btnExportTxt, #viewerTools #btnCopyNote, #viewerTools #btnPrintNote").count() == 0 and
+                    pu.locator("#btnExportMd, #btnExportTxt, #btnCopyNote, #btnPrintNote").count() == 0 and
+                    all(tok not in pu.locator("#viewerTools").inner_text() for tok in ["내보내기", "텍스트 복사", "인쇄"]) and
+                    pu.locator("#btnSharePanel").count() == 0)
+            C.check("viewer actions: exactly one 공유 button (#btnShareMenu) visible with label 공유",
+                    pu.locator("#viewerActions #btnShareMenu").count() == 1 and pu.locator("#btnShareMenu").is_visible() and pu.locator("#btnShareMenu").inner_text().strip() == "공유",
+                    pu.locator("#btnShareMenu").inner_text() if pu.locator("#btnShareMenu").count() else "missing")
+            # (b) 공유 클릭 → Liquid Glass 모달: 공유 섹션 + 내보내기 4종이 한 창에
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal .modal-panel.share-modal-panel")
             pu.wait_for_selector("#shareSection:not([hidden])")
+            C.check("공유 opens one Liquid Glass modal containing both the 공유 section and the 4 내보내기 options (.md/.txt/copy/print)",
+                    pu.locator("#noteModal #shareModalShareCol").is_visible() and pu.locator("#noteModal #shareInviteForm").is_visible() and
+                    pu.locator("#noteModal #shareEmail").is_visible() and pu.locator("#noteModal #shareList").is_visible() and
+                    pu.locator("#noteModal #shareModalExportCol").is_visible() and
+                    all(pu.locator("#noteModal " + sel).is_visible() for sel in ["#btnExportMd", "#btnExportTxt", "#btnCopyNote", "#btnPrintNote"]) and
+                    all(t in pu.locator("#noteModal").inner_text() for t in [".md 내보내기", ".txt 내보내기", "텍스트 복사", "인쇄 / PDF", "상대 이메일"]) and
+                    pu.evaluate("(() => { const p = document.querySelector('#noteModal .modal-panel'); const s = getComputedStyle(p); return p.classList.contains('share-modal-panel') && ((s.backdropFilter || '').includes('blur') || (s.webkitBackdropFilter || '').includes('blur')); })()"))
+            C.check("공유 modal has no watermark-confirm controls (#exportWmCheck / #btnExportConfirm / #exportWmPreview absent, no '워터마크 포함' text)",
+                    pu.locator("#noteModal #exportWmCheck, #noteModal #btnExportConfirm, #noteModal #exportWmPreview").count() == 0 and "워터마크 포함" not in pu.locator("#noteModal").inner_text())
             pu.fill("#shareEmail", "other@note.test")
             pu.check("#permEdit")
             pu.click("#btnShareInvite")
@@ -837,8 +857,17 @@ def main():
             pu.fill("#shareEmail", "mate@note.test")
             pu.click("#btnShareInvite")
             pu.wait_for_function("!!(window.__mockGet('noteShares/n-user1/uid-mate'))")
+            pu.wait_for_selector('#noteModal #shareList [data-share="uid-other"]')
+            pu.wait_for_selector('#noteModal #shareList [data-share="uid-mate"]', timeout=6000)
+            C.check("share list inside modal updates live with invited rows", pu.locator('#noteModal #shareList .share-row').count() >= 2 and pu.locator('#noteModal #shareList [data-share="uid-mate"]').count() == 1)
+            shot(pu, "note-preview-share-modal.png", full=False)
             no_denied(pu, "share invite")
             no_path_errors(pu, "share invite multi-path (noteShares + userShareInbox)")
+            # 닫기 버튼(#btnShareClose)으로 모달 닫힘 + 공유 섹션은 원래 hidden home 으로 복귀
+            pu.click("#btnShareClose")
+            pu.wait_for_function("!document.getElementById('noteModal')")
+            C.check("btnShareClose closes the 공유 modal and restores the hidden share section home",
+                    pu.locator("#noteModal").count() == 0 and pu.locator("#shareSectionHome #shareSection").count() == 1 and pu.locator("#shareSection").is_hidden())
 
             # ── 실시간 협업 제한: 혼자 쓰는 노트(활성 협업자 없음) → 버튼 비활성 + 안내 + 규칙 차단 (관리자 예외) ──
             pu.click('.tab-glass[data-wstab="mine"]')
@@ -868,6 +897,14 @@ def main():
             pu.click('[data-note="n-view1"]')
             pu.wait_for_selector("#noteViewer:not([hidden])")
             C.check("view-only share: edit/realtime/delete buttons hidden + hint shown", not pu.locator("#btnEditNote").is_visible() and not pu.locator("#btnRealtimeStart").is_visible() and not pu.locator("#btnDeleteNote").is_visible() and pu.locator("#viewerPermHint").is_visible())
+            # 공유받은(보기 전용) 사용자도 같은 '공유' 버튼으로 내보내기 옵션 사용 가능 — 공유 관리 열은 숨김
+            C.check("view-only recipient still sees the single 공유 button (export access preserved)", pu.locator("#btnShareMenu").is_visible() and pu.locator("#btnShareMenu").inner_text().strip() == "공유")
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnExportMd")
+            C.check("view-only recipient: 공유 modal shows 내보내기 4 options and hides 공유 management column", not pu.locator("#shareModalShareCol").is_visible() and pu.locator("#shareSection").is_hidden() and all(pu.locator("#noteModal " + s).is_visible() for s in ["#btnExportMd", "#btnExportTxt", "#btnCopyNote", "#btnPrintNote"]))
+            pu.click("#btnShareClose")
+            pu.wait_for_function("!document.getElementById('noteModal')")
+            C.check("view-only modal close via #btnShareClose works", pu.locator("#noteModal").count() == 0)
             C.check("view-only collaborator SDK write note → PERMISSION_DENIED", sdk_write(pu, "notes/n-view1", {**mock_get(pu, "notes/n-view1"), "title": "x"}) == "PERMISSION_DENIED")
             clear_denied(pu)
             pu.click('[data-note="n-other1"]')
@@ -1242,8 +1279,8 @@ def main():
             pu.wait_for_selector('[data-note="n-user1"]')
             pu.click('[data-note="n-user1"]')
             pu.wait_for_selector("#noteViewer:not([hidden])")
-            pu.click("#btnSharePanel")
-            pu.wait_for_selector('[data-share-perm="uid-other"]')
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector('#noteModal [data-share-perm="uid-other"]')
             pu.click('[data-share-perm="uid-other"]')
             pu.wait_for_selector("#sharePermForm")
             pu.uncheck("#pcEdit")
@@ -1291,6 +1328,9 @@ def main():
             C.check("revoked collaborator SDK read note → PERMISSION_DENIED", sdk_read(po, "notes/n-user1") == "PERMISSION_DENIED")
             clear_denied(po)
             no_denied(pu, "share revoke")
+            # 해제 후에도 공유 모달이 열려 있다 → 닫고 다음 흐름 진행
+            pu.click("#btnShareClose")
+            pu.wait_for_function("!document.getElementById('noteModal')")
 
             # ── 강제 공유 / 강제 해제 / 강제 공유 노트 개설 ──
             admin_tab(pa, "shares")
@@ -2222,24 +2262,42 @@ def main():
             C.check("duplicate clones title '(복사본)', singleMode, label/tag, 4 active sections & links into a fresh note owned by user", bool(dup_id) and dupn["ownerUid"] == "uid-user" and dupn["revNumber"] == 1 and dupn.get("label") == "indigo" and dupn.get("tag") == "시험" and dupn.get("singleMode") is False and len(dsecs) == 4 and dsecs[0]["heading"] == "회의 정보")
             C.check("duplicate writes note.create audit log + rev1 history '노트 복제'", any(l.get("event") == "note.create" and "노트 복제" in (l.get("detail") or "") for l in (mock_get(pu, "adminLogs") or {}).values()) and any(h["revNumber"] == 1 and h["summary"] == "노트 복제" for h in (mock_get(pu, "noteHistory/" + dup_id) or {}).values()))
 
-            # 7) 노트 내보내기 (.md / .txt) + 클립보드 복사 — 확인 모달 없이 즉시 실행 + 워터마크 강제 (빼기 선택지 없음)
+            # 7) 공유 모달의 내보내기 옵션 (.md / .txt / 복사 / 인쇄) — 옵션 클릭 즉시 실행 + 모달 닫힘 + 워터마크 강제 (별도 워터마크 확인 모달 없음)
             WM = "JJY Memo · © 2026 Jeong Jae Yun. All rights reserved."
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnExportMd")
+            C.check("export options live only inside the 공유 modal (not in #viewerTools)", pu.locator("#noteModal #btnExportMd").is_visible() and pu.locator("#viewerTools #btnExportMd").count() == 0 and pu.locator("#btnShareMenu").count() == 1)
             with pu.expect_download() as di:
                 pu.click("#btnExportMd")
             dl = di.value
             md_text = open(dl.path(), encoding="utf-8").read()
-            C.check("no export confirm modal on .md export (user): downloads immediately, no #noteModal / #exportWmCheck / #btnExportConfirm / '워터마크 포함'", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.locator("#btnExportConfirm").count() == 0 and pu.locator("#exportWmPreview").count() == 0 and "워터마크 포함" not in pu.locator("body").inner_text())
+            C.check("clicking .md 옵션 inside 공유 modal: downloads immediately + modal closes + NO watermark-confirm dialog (no #noteModal / #exportWmCheck / #btnExportConfirm / #exportWmPreview / '워터마크 포함')", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.locator("#btnExportConfirm").count() == 0 and pu.locator("#exportWmPreview").count() == 0 and "워터마크 포함" not in pu.locator("body").inner_text())
             C.check(".md export: sanitized filename + markdown headings & section content", dl.suggested_filename.endswith(".md") and md_text.startswith("# 회의록 시험 (복사본)") and "## 회의 정보" in md_text and "담당자 / 마감일" in md_text, dl.suggested_filename)
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnExportTxt")
             with pu.expect_download() as di:
                 pu.click("#btnExportTxt")
             dl = di.value
             txt_text = open(dl.path(), encoding="utf-8").read()
-            C.check("no export confirm modal on .txt export (user) + .txt file with title + [회의 정보] section block", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and dl.suggested_filename.endswith(".txt") and "회의록 시험 (복사본)" in txt_text and "[회의 정보]" in txt_text, dl.suggested_filename)
+            C.check("clicking .txt 옵션 inside 공유 modal: downloads immediately + modal closes + no watermark-confirm dialog + .txt has title + [회의 정보] block", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and dl.suggested_filename.endswith(".txt") and "회의록 시험 (복사본)" in txt_text and "[회의 정보]" in txt_text, dl.suggested_filename)
             pu.evaluate("() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } }, configurable: true }); }")
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnCopyNote")
             pu.click("#btnCopyNote")
             pu.wait_for_function("window.__copied && window.__copied.indexOf('회의록 시험 (복사본)') >= 0")
             wait_toast(pu, "클립보드에 복사")
-            C.check("no export confirm modal on copy (user) + copy note text to clipboard + toast feedback", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.evaluate("window.__copied.indexOf('회의록 시험 (복사본)')") >= 0)
+            C.check("clicking 텍스트 복사 inside 공유 modal: copies immediately + modal closes + no watermark-confirm dialog + toast feedback", pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.evaluate("window.__copied.indexOf('회의록 시험 (복사본)')") >= 0)
+            # 모달 닫기 규약: Esc · 배경 클릭도 닫힘 + 공유 섹션 복귀
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal .share-modal-panel")
+            pu.keyboard.press("Escape")
+            pu.wait_for_function("!document.getElementById('noteModal')")
+            C.check("Escape closes the 공유 modal and restores the hidden share section home", pu.locator("#noteModal").count() == 0 and pu.locator("#shareSectionHome #shareSection").count() == 1 and pu.locator("#shareSection").is_hidden())
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal .share-modal-panel")
+            pu.locator("#noteModal").click(position={"x": 4, "y": 4})
+            pu.wait_for_function("!document.getElementById('noteModal')")
+            C.check("backdrop click closes the 공유 modal and restores the hidden share section home", pu.locator("#noteModal").count() == 0 and pu.locator("#shareSectionHome #shareSection").count() == 1 and pu.locator("#shareSection").is_hidden())
             # 내보내기 워터마크 — 일반 사용자 .md/.txt/클립보드 맨 아래에 '---' + 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.' 강제 (저장 데이터에는 미기록)
             C.check("non-admin .md export: watermark 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.' at the very bottom after ---", md_text.rstrip().endswith("---\n" + WM) and md_text.count(WM) == 1, md_text[-80:])
             C.check("non-admin .txt export: watermark at the very bottom after ---", txt_text.rstrip().endswith("---\n" + WM) and txt_text.count(WM) == 1, txt_text[-80:])
@@ -2340,12 +2398,14 @@ def main():
             pu.wait_for_function("window.__openCalls.length === 5")
             C.check("links 전체 열기: ≥5 links asks confirm() once then opens all 5", pu.evaluate("window.__confirmCalls") == 1 and pu.evaluate("window.__openCalls.length") == 5)
 
-            # 16) 인쇄 / PDF 뷰 (확인 모달 없이 바로 window.print + @media print CSS + 워터마크 강제)
+            # 16) 인쇄 / PDF 뷰 (공유 모달의 인쇄 옵션 → 모달 닫힘 + 바로 window.print + @media print CSS + 워터마크 강제)
             pu.evaluate("() => { window.__printCalls = 0; window.print = () => { window.__printCalls++; }; }")
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnPrintNote")
             pu.click("#btnPrintNote")
             pu.wait_for_function("window.__printCalls === 1")
             css_text = pu.evaluate("async () => (await (await fetch('css/app.css')).text())")
-            C.check("print (user): clicking 인쇄 / PDF calls window.print() directly with no export confirm modal", pu.evaluate("window.__printCalls") == 1 and pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.locator("#btnExportConfirm").count() == 0, str(pu.evaluate("window.__printCalls")))
+            C.check("print (user): clicking 인쇄 / PDF inside 공유 modal calls window.print() directly, modal closes, no watermark-confirm dialog", pu.evaluate("window.__printCalls") == 1 and pu.locator("#noteModal").count() == 0 and pu.locator("#exportWmCheck").count() == 0 and pu.locator("#btnExportConfirm").count() == 0, str(pu.evaluate("window.__printCalls")))
             C.check("print @media print CSS hides chrome and prints note only", "@media print" in css_text and ".note-list-panel" in css_text.split("@media print")[1])
             C.check("@media print CSS has no .no-watermark override (print watermark cannot be hidden)", ".no-watermark" not in css_text and ".print-watermark.always-print" in css_text)
             # 인쇄/PDF 워터마크 — 관리자 포함 모두 항상 표시(화면에서는 숨김)
@@ -2353,11 +2413,13 @@ def main():
             C.check("print/PDF: watermark visible in print media with 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.' (always-print)", pu.locator("#viewerPrintWatermark").is_visible() and pu.locator("#viewerPrintWatermark").inner_text() == WM and pu.evaluate("getComputedStyle(document.getElementById('viewerPrintWatermark')).display") == "block" and "always-print" in (pu.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (pu.locator("#viewerPrintWatermark").get_attribute("class") or ""))
             pu.emulate_media(media="screen")
             C.check("print watermark hidden on screen (display:none)", pu.evaluate("getComputedStyle(document.getElementById('viewerPrintWatermark')).display") == "none")
-            # 다시 눌러도 모달 없이 바로 인쇄되고 워터마크는 그대로 강제
+            # 다시 눌러도 모달 밖 확인창 없이 바로 인쇄되고 워터마크는 그대로 강제
+            pu.click("#btnShareMenu")
+            pu.wait_for_selector("#noteModal #btnPrintNote")
             pu.click("#btnPrintNote")
             pu.wait_for_function("window.__printCalls === 2")
             pu.emulate_media(media="print")
-            C.check("print again (user): still no modal, window.print() called directly, watermark stays visible in print media", pu.locator("#noteModal").count() == 0 and pu.evaluate("window.__printCalls") == 2 and pu.locator("#viewerPrintWatermark").is_visible() and "always-print" in (pu.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (pu.locator("#viewerPrintWatermark").get_attribute("class") or ""))
+            C.check("print again (user): closes 공유 modal, window.print() called directly, no watermark-confirm dialog, watermark stays visible in print media", pu.locator("#noteModal").count() == 0 and pu.evaluate("window.__printCalls") == 2 and pu.locator("#viewerPrintWatermark").is_visible() and "always-print" in (pu.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (pu.locator("#viewerPrintWatermark").get_attribute("class") or ""))
             pu.emulate_media(media="screen")
 
             # 17) 휴지통 — 일반 사용자는 소프트 삭제만 · 복구는 관리자 전용(/admin/ 일괄 복구)
@@ -2592,27 +2654,35 @@ def main():
             p_aw.click("#btnSaveNote")
             p_aw.wait_for_selector("#noteViewer:not([hidden])")
             adm_note_id = p_aw.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            p_aw.click("#btnShareMenu")
+            p_aw.wait_for_selector("#noteModal #btnExportMd")
             with p_aw.expect_download() as di:
                 p_aw.click("#btnExportMd")
             adm_md = open(di.value.path(), encoding="utf-8").read()
-            C.check("admin .md export: NO export confirm modal (no #noteModal / #exportWmCheck / #btnExportConfirm / '워터마크 포함') — downloads immediately", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and p_aw.locator("#btnExportConfirm").count() == 0 and p_aw.locator("#exportWmPreview").count() == 0 and "워터마크 포함" not in p_aw.locator("body").inner_text(), adm_md[-120:])
+            C.check("admin .md export: from 공유 modal → NO watermark-confirm dialog (modal closed, no #exportWmCheck / #btnExportConfirm / '워터마크 포함') — downloads immediately", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and p_aw.locator("#btnExportConfirm").count() == 0 and p_aw.locator("#exportWmPreview").count() == 0 and "워터마크 포함" not in p_aw.locator("body").inner_text(), adm_md[-120:])
+            p_aw.click("#btnShareMenu")
+            p_aw.wait_for_selector("#noteModal #btnExportTxt")
             with p_aw.expect_download() as di:
                 p_aw.click("#btnExportTxt")
             adm_txt = open(di.value.path(), encoding="utf-8").read()
-            C.check("admin .txt export: no export modal + .txt downloaded immediately", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and "관리자 내보내기 시험" in adm_txt)
+            C.check("admin .txt export: from 공유 modal → modal closes + .txt downloaded immediately", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and "관리자 내보내기 시험" in adm_txt)
             p_aw.evaluate("() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } }, configurable: true }); }")
+            p_aw.click("#btnShareMenu")
+            p_aw.wait_for_selector("#noteModal #btnCopyNote")
             p_aw.click("#btnCopyNote")
             p_aw.wait_for_function("window.__copied && window.__copied.indexOf('관리자 내보내기 시험') >= 0")
             adm_copy = p_aw.evaluate("window.__copied")
-            C.check("admin copy: no export modal + clipboard written directly", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and isinstance(adm_copy, str) and "관리자 내보내기 시험" in adm_copy)
+            C.check("admin copy: from 공유 modal → modal closes + clipboard written directly", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and isinstance(adm_copy, str) and "관리자 내보내기 시험" in adm_copy)
             C.check("admin .md export HAS watermark 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.' at the very bottom after --- (admin not exempt)", adm_md.startswith("# 관리자 내보내기 시험") and adm_md.rstrip().endswith("---\n" + WM) and adm_md.count(WM) == 1, adm_md[-160:])
             C.check("admin .txt export HAS watermark at the very bottom after ---", "관리자 내보내기 시험" in adm_txt and adm_txt.rstrip().endswith("---\n" + WM) and adm_txt.count(WM) == 1, adm_txt[-160:])
             C.check("admin clipboard copy HAS watermark at the very bottom after ---", isinstance(adm_copy, str) and adm_copy.rstrip().endswith("---\n" + WM) and adm_copy.count(WM) == 1, str(adm_copy)[-160:])
             # 관리자 인쇄: 모달 없이 바로 window.print() + 인쇄 미디어에서 워터마크 표시
             p_aw.evaluate("() => { window.__printCalls = 0; window.print = () => { window.__printCalls++; }; }")
+            p_aw.click("#btnShareMenu")
+            p_aw.wait_for_selector("#noteModal #btnPrintNote")
             p_aw.click("#btnPrintNote")
             p_aw.wait_for_function("window.__printCalls === 1")
-            C.check("admin print: no export confirm modal, window.print() called directly", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and p_aw.evaluate("window.__printCalls") == 1, str(p_aw.evaluate("window.__printCalls")))
+            C.check("admin print: from 공유 modal → modal closes, window.print() called directly", p_aw.locator("#noteModal").count() == 0 and p_aw.locator("#exportWmCheck").count() == 0 and p_aw.evaluate("window.__printCalls") == 1, str(p_aw.evaluate("window.__printCalls")))
             p_aw.emulate_media(media="print")
             C.check("admin print/PDF: watermark visible in print media with 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.' (always-print, admin not exempt)", p_aw.locator("#viewerPrintWatermark").is_visible() and p_aw.locator("#viewerPrintWatermark").inner_text() == WM and p_aw.evaluate("getComputedStyle(document.getElementById('viewerPrintWatermark')).display") == "block" and "always-print" in (p_aw.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (p_aw.locator("#viewerPrintWatermark").get_attribute("class") or ""))
             p_aw.emulate_media(media="screen")
@@ -2838,30 +2908,73 @@ def main():
             p_sb.click("#btnSaveNote")
             p_sb.wait_for_selector("#noteViewer:not([hidden])")
             sb_note_id = p_sb.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            p_sb.click("#btnShareMenu")
+            p_sb.wait_for_selector("#noteModal #btnExportMd")
             with p_sb.expect_download() as di:
                 p_sb.click("#btnExportMd")
             sb_md = open(di.value.path(), encoding="utf-8").read()
-            C.check("subadmin .md export: NO export confirm modal (no #noteModal / #exportWmCheck / #btnExportConfirm / '워터마크 포함') — downloads immediately + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and p_sb.locator("#exportWmCheck").count() == 0 and p_sb.locator("#btnExportConfirm").count() == 0 and "워터마크 포함" not in p_sb.locator("body").inner_text() and sb_md.startswith("# 부관리자 내보내기 시험") and sb_md.rstrip().endswith("---\n" + WM) and sb_md.count(WM) == 1, sb_md[-120:])
+            C.check("subadmin .md export: from 공유 modal → NO watermark-confirm dialog (modal closed, no #exportWmCheck / #btnExportConfirm / '워터마크 포함') — downloads immediately + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and p_sb.locator("#exportWmCheck").count() == 0 and p_sb.locator("#btnExportConfirm").count() == 0 and "워터마크 포함" not in p_sb.locator("body").inner_text() and sb_md.startswith("# 부관리자 내보내기 시험") and sb_md.rstrip().endswith("---\n" + WM) and sb_md.count(WM) == 1, sb_md[-120:])
+            p_sb.click("#btnShareMenu")
+            p_sb.wait_for_selector("#noteModal #btnExportTxt")
             with p_sb.expect_download() as di:
                 p_sb.click("#btnExportTxt")
             sb_txt = open(di.value.path(), encoding="utf-8").read()
-            C.check("subadmin .txt export: no modal + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and "부관리자 내보내기 시험" in sb_txt and sb_txt.rstrip().endswith("---\n" + WM) and sb_txt.count(WM) == 1, sb_txt[-120:])
+            C.check("subadmin .txt export: from 공유 modal → modal closes + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and "부관리자 내보내기 시험" in sb_txt and sb_txt.rstrip().endswith("---\n" + WM) and sb_txt.count(WM) == 1, sb_txt[-120:])
             p_sb.evaluate("() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } }, configurable: true }); }")
+            p_sb.click("#btnShareMenu")
+            p_sb.wait_for_selector("#noteModal #btnCopyNote")
             p_sb.click("#btnCopyNote")
             p_sb.wait_for_function("window.__copied && window.__copied.indexOf('부관리자 내보내기 시험') >= 0")
             sb_copy = p_sb.evaluate("window.__copied")
-            C.check("subadmin clipboard copy: no modal + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and isinstance(sb_copy, str) and sb_copy.rstrip().endswith("---\n" + WM) and sb_copy.count(WM) == 1, str(sb_copy)[-120:])
+            C.check("subadmin clipboard copy: from 공유 modal → modal closes + watermark forced at bottom after ---", p_sb.locator("#noteModal").count() == 0 and isinstance(sb_copy, str) and sb_copy.rstrip().endswith("---\n" + WM) and sb_copy.count(WM) == 1, str(sb_copy)[-120:])
             p_sb.evaluate("() => { window.__printCalls = 0; window.print = () => { window.__printCalls++; }; }")
+            p_sb.click("#btnShareMenu")
+            p_sb.wait_for_selector("#noteModal #btnPrintNote")
             p_sb.click("#btnPrintNote")
             p_sb.wait_for_function("window.__printCalls === 1")
             p_sb.emulate_media(media="print")
-            C.check("subadmin print/PDF: no modal, window.print() called directly, watermark visible in print media", p_sb.locator("#noteModal").count() == 0 and p_sb.evaluate("window.__printCalls") == 1 and p_sb.locator("#viewerPrintWatermark").is_visible() and p_sb.locator("#viewerPrintWatermark").inner_text() == WM and "always-print" in (p_sb.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (p_sb.locator("#viewerPrintWatermark").get_attribute("class") or ""))
+            C.check("subadmin print/PDF: from 공유 modal → modal closes, window.print() called directly, watermark visible in print media", p_sb.locator("#noteModal").count() == 0 and p_sb.evaluate("window.__printCalls") == 1 and p_sb.locator("#viewerPrintWatermark").is_visible() and p_sb.locator("#viewerPrintWatermark").inner_text() == WM and "always-print" in (p_sb.locator("#viewerPrintWatermark").get_attribute("class") or "") and "no-watermark" not in (p_sb.locator("#viewerPrintWatermark").get_attribute("class") or ""))
             p_sb.emulate_media(media="screen")
             C.check("subadmin export left saved note + noteHistory clean of watermark text", "JJY Memo" not in json.dumps(mock_get(p_sb, "notes/" + sb_note_id), ensure_ascii=False) and "Jeong Jae Yun" not in json.dumps(mock_get(p_sb, "notes/" + sb_note_id), ensure_ascii=False) and "JJY Memo" not in json.dumps(mock_get(p_sb, "noteHistory/" + sb_note_id), ensure_ascii=False) and "Jeong Jae Yun" not in json.dumps(mock_get(p_sb, "noteHistory/" + sb_note_id), ensure_ascii=False))
             no_denied(p_sb, "subadmin export")
             no_hard_delete(p_sb, "subadmin export")
             p_sb.close()
             ctx_sub.close()
+
+            # ── 모바일 390×844: 뷰어 툴바 · 공유 모달 가로 오버플로 없음 ──
+            C.set_group("mobile")
+            ctx_m, _ = make_context(browser, build_seed(), base, viewport={"width": 390, "height": 844})
+            errs_m = all_errs.setdefault("mobile", [])
+            p_m = new_page(ctx_m, uid="uid-user", errs=errs_m, url=base)
+            p_m.wait_for_selector("#viewWorkspace:not([hidden])", timeout=12000)
+            p_m.click('#noteList .note-card[data-note="n-user1"]')
+            p_m.wait_for_selector("#noteViewer:not([hidden])")
+            C.check("mobile 390: viewer toolbar + single 공유 button fit without horizontal overflow",
+                    p_m.evaluate("(() => { const d = document.documentElement; const v = document.getElementById('noteViewer'); const b = document.getElementById('btnShareMenu').getBoundingClientRect(); return d.scrollWidth <= d.clientWidth + 1 && v.scrollWidth <= v.clientWidth + 1 && b.right <= window.innerWidth + 1 && b.left >= -1; })()"))
+            p_m.click("#btnShareMenu")
+            p_m.wait_for_selector("#noteModal .share-modal-panel")
+            p_m.wait_for_selector("#shareSection:not([hidden])")
+            mob = p_m.evaluate("""() => {
+              const panel = document.querySelector('#noteModal .share-modal-panel');
+              const pr = panel.getBoundingClientRect();
+              const out = { docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, panelOverflow: panel.scrollWidth - panel.clientWidth, panelRight: pr.right, vw: window.innerWidth, off: [] };
+              panel.querySelectorAll('button, input, .share-row, .share-modal-col, .share-export-btn').forEach((el) => { const r = el.getBoundingClientRect(); if (r.width > 0 && (r.right > pr.right + 1 || r.left < pr.left - 1)) out.off.push((el.id || el.className || el.tagName) + ':' + Math.round(r.right)); });
+              return out;
+            }""")
+            C.check("mobile 390: 공유 modal fits cleanly (no horizontal overflow, columns stacked, all 4 export options visible)",
+                    mob["docOverflow"] <= 1 and mob["panelOverflow"] <= 1 and mob["panelRight"] <= mob["vw"] + 1 and not mob["off"] and
+                    all(p_m.locator("#noteModal " + s).is_visible() for s in ["#btnExportMd", "#btnExportTxt", "#btnCopyNote", "#btnPrintNote"]) and
+                    p_m.evaluate("(() => { const a = document.querySelector('#shareModalShareCol').getBoundingClientRect(); const b = document.querySelector('#shareModalExportCol').getBoundingClientRect(); return b.top >= a.bottom - 1; })()"),
+                    json.dumps(mob, ensure_ascii=False))
+            shot(p_m, "note-preview-share-modal-mobile.png", full=False)
+            C.check("mobile 390: share invite form controls stay inside modal bounds",
+                    p_m.evaluate("(() => { const p = document.querySelector('#noteModal .share-modal-panel').getBoundingClientRect(); return ['shareEmail', 'btnShareInvite', 'shareList'].every((id) => { const r = document.getElementById(id).getBoundingClientRect(); return r.left >= p.left - 1 && r.right <= p.right + 1; }); })()"))
+            p_m.click("#btnShareClose")
+            p_m.wait_for_function("!document.getElementById('noteModal')")
+            no_denied(p_m, "mobile 390")
+            no_hard_delete(p_m, "mobile 390")
+            p_m.close()
+            ctx_m.close()
             C.set_group("admin")
 
             # ── 최종: 콘솔 에러 0 / 하드 삭제 0 ──

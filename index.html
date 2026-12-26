@@ -206,7 +206,7 @@
             <div class="viewer-actions" id="viewerActions">
               <button class="btn-glass-primary" id="btnEditNote">편집</button>
               <button class="btn-glass" id="btnRealtimeStart">실시간 편집 시작</button>
-              <button class="btn-glass" id="btnSharePanel">공유 관리</button>
+              <button class="btn-glass" id="btnShareMenu">공유</button>
               <button class="btn-glass-danger" id="btnDeleteNote">휴지통으로</button>
               <button class="btn-glass-success" id="btnRestoreNote" hidden>복구</button>
               <button class="btn-glass btn-sm" id="btnAdminHistory" hidden>편집 기록 보기</button>
@@ -216,16 +216,12 @@
               <button type="button" class="btn-glass btn-sm" id="btnMdPreview">마크다운 미리보기</button>
               <button type="button" class="btn-glass btn-sm" id="btnFocusMode">집중 읽기</button>
               <button type="button" class="btn-glass btn-sm" id="btnDuplicateNote">노트 복제</button>
-              <button type="button" class="btn-glass btn-sm" id="btnExportMd">.md 내보내기</button>
-              <button type="button" class="btn-glass btn-sm" id="btnExportTxt">.txt 내보내기</button>
-              <button type="button" class="btn-glass btn-sm" id="btnCopyNote">텍스트 복사</button>
-              <button type="button" class="btn-glass btn-sm" id="btnPrintNote">인쇄 / PDF</button>
             </div>
             <p class="inline-hint rt-solo-notice" id="viewerRtSoloNotice" hidden>공유된 사용자가 있을 때만 실시간 편집을 열 수 있어요. 혼자 쓰는 노트는 일반 편집을 이용해 주세요.</p>
             <p class="inline-hint" id="viewerPermHint" hidden></p>
 
+            <div id="shareSectionHome" hidden>
             <div class="share-section" id="shareSection" hidden>
-              <div class="share-head"><h3>공유 관리</h3><button class="btn-glass btn-xs" id="btnShareClose">닫기</button></div>
               <form id="shareInviteForm" class="share-form">
                 <div class="field-group" style="flex:1 1 200px">
                   <label for="shareEmail">상대 이메일</label>
@@ -241,6 +237,7 @@
               </form>
               <p class="muted-note" id="shareApprovalNote" style="margin-top:6px">공유 요청은 관리자 승인 후 상대에게 전달돼요. ‘실시간’은 ‘편집’을 포함해요.</p>
               <div id="shareList" class="share-list"></div>
+            </div>
             </div>
           </div>
 

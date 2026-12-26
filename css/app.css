@@ -131,6 +131,55 @@ body.focus-mode .viewer-section .body, body.focus-mode .viewer-section .body-pla
 .inline-hint { margin: 10px 0 0; color: #8993a3; font-size: 12px; }
 
 .share-section { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: #fbfcff; }
+/* ── 공유 · 내보내기 단일 모달 (Liquid Glass) ─────────────────────────── */
+.modal-panel.share-modal-panel {
+  width: min(880px, 100%); padding: 20px;
+  border: 1px solid rgba(255, 255, 255, .78);
+  background: linear-gradient(155deg, rgba(255, 255, 255, .86), rgba(240, 244, 255, .68) 55%, rgba(246, 248, 253, .80));
+  box-shadow: 0 32px 84px rgba(20, 25, 40, .32), inset 0 1px 0 rgba(255, 255, 255, .92), 0 0 0 1px rgba(199, 208, 228, .45);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+}
+.share-modal-head { align-items: flex-start; margin-bottom: 12px; }
+.share-modal-title .eyebrow { margin-bottom: 4px; }
+.share-modal-title h3 { margin: 0; font-size: 19px; letter-spacing: -.03em; }
+.share-modal-grid { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr); gap: 12px; align-items: start; }
+.share-modal-grid.single { grid-template-columns: minmax(0, 1fr); }
+.share-modal-col {
+  min-width: 0; padding: 14px; border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, .74);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .74), rgba(246, 248, 253, .56));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .88), 0 8px 22px rgba(27, 39, 67, .08), 0 0 0 1px rgba(214, 222, 236, .42);
+}
+.share-modal-col-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.share-modal-col-head h4 { margin: 0; font-size: 13.5px; font-weight: 850; color: #24324a; letter-spacing: -.01em; }
+.share-modal-col-icon { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 9px; background: rgba(238, 240, 255, .9); border: 1px solid rgba(255, 255, 255, .8); font-size: 13px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8); }
+.share-modal-col #shareSection { margin-top: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.share-modal-col #shareApprovalNote { margin-top: 8px; }
+.share-modal-col .share-form .btn-glass-primary { min-height: 40px; }
+.share-export-list { display: grid; gap: 8px; }
+.share-export-btn {
+  display: flex; align-items: center; gap: 11px; width: 100%; min-width: 0; padding: 11px 12px; text-align: left; cursor: pointer;
+  border-radius: 14px; border: 1px solid rgba(255, 255, 255, .76);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .88), rgba(244, 247, 253, .66));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .86) inset, 0 6px 16px rgba(27, 39, 67, .08), 0 0 0 1px rgba(203, 212, 228, .5);
+  backdrop-filter: blur(14px) saturate(170%);
+  -webkit-backdrop-filter: blur(14px) saturate(170%);
+  transition: transform .14s ease, box-shadow .16s ease, border-color .16s ease;
+}
+.share-export-btn:hover { transform: translateY(-1px); border-color: rgba(178, 176, 250, .85); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 12px 26px rgba(79, 70, 229, .16), 0 0 0 1px rgba(158, 154, 245, .6); }
+.share-export-btn:active { transform: translateY(1px) scale(.99); }
+.share-export-btn .se-icon { flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: linear-gradient(180deg, #f0f1ff, #e6e9ff); border: 1px solid rgba(255, 255, 255, .85); font-size: 16px; }
+.share-export-btn .se-text { display: grid; gap: 2px; min-width: 0; }
+.share-export-btn .se-text b { font-size: 13.5px; font-weight: 800; color: #1f2b44; letter-spacing: -.01em; }
+.share-export-btn .se-text small { font-size: 11px; color: #7b8698; line-height: 1.4; }
+.share-export-note { margin: 10px 2px 0; color: #8993a3; font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.share-export-note b { color: #59657a; font-weight: 700; }
+@media (max-width: 720px) {
+  .share-modal-grid { grid-template-columns: minmax(0, 1fr); }
+  .modal-panel.share-modal-panel { padding: 15px; border-radius: 18px; }
+  .share-modal-col { padding: 12px; border-radius: 15px; }
+}
 .share-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .share-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 .share-perms { display: flex; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; }

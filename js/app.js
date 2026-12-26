@@ -779,7 +779,6 @@
     $('#btnDeleteNote').hidden = !caps.canDelete || note.deleted === true;
     $('#btnRestoreNote').hidden = !(isAdmin() && caps.canDelete && note.deleted === true);
     const pwm = $('#viewerPrintWatermark'); if (pwm) pwm.classList.add('always-print');
-    $('#btnSharePanel').hidden = !(caps.isOwner || caps.isAdmin);
     $('#btnAdminHistory').hidden = !isAdmin();
     $('#btnJoinRealtime').hidden = !(rtActive && caps.canRealtime);
     $('#viewerRtBanner').hidden = !(rtActive && !S.rt);
@@ -874,6 +873,55 @@
     }).join('');
     $('#shareList').innerHTML = rows || '<p class="muted-note">아직 공유한 사용자가 없어요.</p>';
   }
+  /* ── 공유 모달: 공유(소유자/관리자) + 내보내기 4종을 한 창에서 ─────────── */
+  function restoreShareSection() {
+    const sec = $('#shareSection'); const home = $('#shareSectionHome');
+    if (sec && home && sec.parentNode !== home) home.appendChild(sec);
+    if (sec) { sec.dataset.open = '0'; sec.hidden = true; }
+  }
+  function closeShareModal() {
+    const m = document.getElementById('noteModal');
+    if (m && m.dataset && m.dataset.modal === 'share') N.closeModal();
+  }
+  function openShareModal() {
+    const id = S.currentNoteId; const note = id ? S.notes[id] : null; if (!note) return;
+    const caps = noteCaps(id);
+    const canShare = !!(caps.isOwner || caps.isAdmin);
+    const bd = N.openModal(
+      '<div class="modal-head share-modal-head">' +
+        '<div class="share-modal-title"><p class="eyebrow">SHARE &amp; EXPORT</p><h3>공유 · 내보내기</h3></div>' +
+        '<button type="button" class="btn-glass btn-xs" id="btnShareClose" data-close>닫기</button>' +
+      '</div>' +
+      '<div class="share-modal-grid' + (canShare ? '' : ' single') + '" id="shareModalGrid">' +
+        '<section class="share-modal-col" id="shareModalShareCol"' + (canShare ? '' : ' hidden') + '>' +
+          '<div class="share-modal-col-head"><span class="share-modal-col-icon" aria-hidden="true">🔗</span><h4>공유</h4></div>' +
+          '<div id="shareSectionMount"></div>' +
+        '</section>' +
+        '<section class="share-modal-col" id="shareModalExportCol">' +
+          '<div class="share-modal-col-head"><span class="share-modal-col-icon" aria-hidden="true">📤</span><h4>내보내기</h4></div>' +
+          '<div class="share-export-list">' +
+            '<button type="button" class="share-export-btn" id="btnExportMd"><span class="se-icon" aria-hidden="true">📄</span><span class="se-text"><b>.md 내보내기</b><small>마크다운 파일로 저장</small></span></button>' +
+            '<button type="button" class="share-export-btn" id="btnExportTxt"><span class="se-icon" aria-hidden="true">📝</span><span class="se-text"><b>.txt 내보내기</b><small>일반 텍스트 파일로 저장</small></span></button>' +
+            '<button type="button" class="share-export-btn" id="btnCopyNote"><span class="se-icon" aria-hidden="true">📋</span><span class="se-text"><b>텍스트 복사</b><small>노트 본문을 클립보드에 복사</small></span></button>' +
+            '<button type="button" class="share-export-btn" id="btnPrintNote"><span class="se-icon" aria-hidden="true">🖨️</span><span class="se-text"><b>인쇄 / PDF</b><small>인쇄하거나 PDF로 저장</small></span></button>' +
+          '</div>' +
+          '<p class="share-export-note">내보내기·복사·인쇄 결과 맨 아래에는 <b>JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.</b> 워터마크가 항상 붙어요.</p>' +
+        '</section>' +
+      '</div>',
+      { className: 'share-modal-panel' }
+    );
+    bd.dataset.modal = 'share';
+    const sec = $('#shareSection'); const mount = $('#shareSectionMount');
+    if (sec && mount) { sec.dataset.open = '1'; mount.appendChild(sec); }
+    renderShareSection();
+    if (canShare) subscribeSharesAll(id);
+    const close = $('#btnShareClose'); if (close) close.addEventListener('click', closeShareModal);
+    const bindExport = (sel, kind) => { const b = $(sel); if (b) b.addEventListener('click', () => { closeShareModal(); runExport(kind); }); };
+    bindExport('#btnExportMd', 'md');
+    bindExport('#btnExportTxt', 'txt');
+    bindExport('#btnCopyNote', 'copy');
+    bindExport('#btnPrintNote', 'print');
+  }
   function permShort(p) {
     const x = p || {}; const out = ['보기']; if (x.edit) out.push('편집'); if (x.realtime) out.push('실시간'); if (x.delete) out.push('삭제'); return out.join('·');
   }
@@ -883,6 +931,7 @@
 
   function enterEditMode() {
     const note = curNote(); if (!note) return;
+    closeShareModal();
     S.editContent = N.contentFromNote(note);
     S.editing = true; S.rt = null; S.editorPreview = false;
     renderEditor();
@@ -1627,7 +1676,9 @@
       '<div class="status-message error" id="pcMsg" hidden></div>' +
       '<div class="modal-actions"><button type="submit" class="btn-glass-primary">변경 요청</button></div></form>'
     );
-    const bd = $('#noteModal'); bd.querySelector('[data-close]').addEventListener('click', N.closeModal);
+    const bd = $('#noteModal');
+    const backToShare = () => { N.closeModal(); openShareModal(); };
+    bd.querySelector('[data-close]').addEventListener('click', backToShare);
     const rt = $('#pcRealtime'), ed = $('#pcEdit');
     rt.addEventListener('change', () => { if (rt.checked) ed.checked = true; });
     $('#sharePermForm').addEventListener('submit', async (e) => {
@@ -1651,7 +1702,7 @@
           N.logAdmin('share.perm_change_request', { noteId: id, targetUid: targetUid, detail: '권한 변경 요청: ' + permShort(rec.perms) + ' → ' + permShort(perms) });
           N.toast('권한 변경 요청을 보냈어요. 관리자 승인 후 적용돼요.', 'success');
         }
-        N.closeModal();
+        backToShare();
       } catch (err) { const m = $('#pcMsg'); m.hidden = false; m.textContent = '변경하지 못했어요. (' + (err && err.code || 'ERR') + ')'; }
     });
   }
@@ -1711,6 +1762,8 @@
   }
   function bindDom() {
     if (eventsBound) return; eventsBound = true;
+    // 모달이 닫힐 때(배경 클릭·Esc·data-close·다른 모달 열기) 공유 섹션을 원래 자리로 되돌린다
+    N.beforeModalClose = restoreShareSection;
     // 탭 (data-wstab 속성 부여)
     $$('.workspace-tabs .tab-glass').forEach((b) => {
       if (!b.dataset.wstab) {
@@ -1742,10 +1795,6 @@
     $('#btnMdPreview').addEventListener('click', toggleMdPreview);
     $('#btnFocusMode').addEventListener('click', () => setFocusMode(!S.focus));
     $('#btnDuplicateNote').addEventListener('click', duplicateNote);
-    $('#btnExportMd').addEventListener('click', () => runExport('md'));
-    $('#btnExportTxt').addEventListener('click', () => runExport('txt'));
-    $('#btnCopyNote').addEventListener('click', () => runExport('copy'));
-    $('#btnPrintNote').addEventListener('click', () => runExport('print'));
     $('#btnCopyLinks').addEventListener('click', copyAllLinks);
     $('#btnOpenAllLinks').addEventListener('click', openAllLinks);
     $('#btnEditorPreview').addEventListener('click', toggleEditorPreview);
@@ -1779,12 +1828,7 @@
     $('#btnRealtimeStartInEditor').addEventListener('click', startRealtime);
     $('#btnDeleteNote').addEventListener('click', () => setNoteDeleted(true));
     $('#btnRestoreNote').addEventListener('click', () => setNoteDeleted(false));
-    $('#btnSharePanel').addEventListener('click', () => {
-      const sec = $('#shareSection'); const open = sec.dataset.open === '1';
-      sec.dataset.open = open ? '0' : '1'; renderShareSection();
-      if (!open) subscribeSharesAll(S.currentNoteId);
-    });
-    $('#btnShareClose').addEventListener('click', () => { const sec = $('#shareSection'); sec.dataset.open = '0'; renderShareSection(); });
+    $('#btnShareMenu').addEventListener('click', openShareModal);
     $('#shareInviteForm').addEventListener('submit', openShareInviteSubmit);
     $('#shareInviteForm').addEventListener('change', (e) => {
       if (e.target && e.target.id === 'permRealtime' && e.target.checked) $('#permEdit').checked = true;
@@ -1853,6 +1897,7 @@
     if (!S.notes[id]) return;
     if (S.rt) { N.toast('실시간 편집 중에는 다른 노트로 이동할 수 없어요.', 'warn'); return; }
     S.currentNoteId = id; S.editing = false; S.editContent = null; S.mdPreview = false; S.editorPreview = false;
+    closeShareModal();
     $('#shareSection').dataset.open = '0';
     subscribeDraft(id); subscribePresence(id);
     const note = S.notes[id];

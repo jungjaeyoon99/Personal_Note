@@ -512,12 +512,17 @@
     const bd = document.createElement('div');
     bd.className = 'modal-backdrop';
     bd.id = 'noteModal';
-    bd.innerHTML = '<div class="modal-panel ' + ((opts && opts.wide) ? 'wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+    bd.innerHTML = '<div class="modal-panel ' + ((opts && opts.wide) ? 'wide' : '') + ((opts && opts.className) ? ' ' + opts.className : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
     document.body.appendChild(bd);
     bd.addEventListener('mousedown', (e) => { if (e.target === bd) N.closeModal(); });
     return bd;
   };
-  N.closeModal = function () { const m = document.getElementById('noteModal'); if (m) m.remove(); };
+  N.closeModal = function () {
+    const m = document.getElementById('noteModal');
+    if (!m) return;
+    if (typeof N.beforeModalClose === 'function') { try { N.beforeModalClose(); } catch (_) {} }
+    m.remove();
+  };
 
   /* ── 노트 텍스트 통계 / 파일 내보내기 / 클립보드 / 체크리스트 / 마크다운 라이트 ── */
   N.textStats = function (text) {
