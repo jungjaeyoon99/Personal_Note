@@ -23,7 +23,7 @@
   };
   let db, auth;
 
-  function userRef(p) { return db.ref(p); }
+  function userRef(p) { return p ? db.ref(p) : db.ref(); }
   function isAdmin() { return S.role === 'admin'; }
   /* ── 내보내기 워터마크 — 비관리자 산출물(.md/.txt/클립보드/인쇄) 맨 아래에만 · 저장 데이터는 건드리지 않음 ── */
   const EXPORT_WATERMARK = '© 2026 Jeong Jae Yun';
@@ -180,7 +180,7 @@
       required['signupPending/' + uid] = { email: email, displayName: displayName, status: 'pending', createdAt: now, updatedAt: now, deleted: false };
       required['signupQueue/' + uid] = true;
     }
-    await userRef('').update(required);
+    await userRef().update(required);
     // 2) 이메일 검색 인덱스 — 부가 기능이므로 실패해도 로그인/로딩을 막지 않는다.
     const key = N.encodeEmailKey(email);
     if (key) {
@@ -1498,7 +1498,7 @@
       const lk = N.pushKey('adminLogs');
       multi['adminLogs/' + lk] = { event: 'limit.request', actorUid: S.uid, actorEmail: S.email, actorRole: S.role, ts: now, detail: '노트 한도 상향 요청: ' + lim + ' → ' + val, deleted: false };
       try {
-        await userRef('').update(multi);
+        await userRef().update(multi);
         N.closeModal();
         N.toast('상향 요청을 보냈어요. 관리자 승인을 기다려 주세요.', 'success');
         await loadPendingLimitRequest();
@@ -1538,7 +1538,7 @@
     multi['noteShares/' + id + '/' + targetUid] = rec;
     multi['userShareInbox/' + targetUid + '/' + id] = inbox;
     try {
-      await userRef('').update(multi);
+      await userRef().update(multi);
       N.toast(auto ? '공유 요청을 보냈어요. 상대가 수락하면 공유돼요.' : '공유 요청을 보냈어요. 관리자 승인 후 상대에게 전달돼요.', 'success');
       $('#shareEmail').value = '';
     } catch (e) { N.toast('공유 요청을 보내지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
@@ -1551,7 +1551,7 @@
     const inbox = inboxFromShare(id, S.notes[id], upd, now);
     const multi = {}; multi['noteShares/' + id + '/' + targetUid] = upd; multi['userShareInbox/' + targetUid + '/' + id] = inbox;
     try {
-      await userRef('').update(multi);
+      await userRef().update(multi);
       N.logAdmin('share.revoke', { noteId: id, targetUid: targetUid, detail: '공유 해제(소프트)' });
       N.toast('공유를 해제했어요.', 'success');
     } catch (e) { N.toast('공유를 해제하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
@@ -1588,7 +1588,7 @@
           const upd = Object.assign({}, rec, { perms: perms, autoApprovedChange: true, updatedAt: now });
           const inbox = inboxFromShare(id, S.notes[id], upd, now);
           const multi = {}; multi['noteShares/' + id + '/' + targetUid] = upd; multi['userShareInbox/' + targetUid + '/' + id] = inbox;
-          await userRef('').update(multi);
+          await userRef().update(multi);
           N.logAdmin('share.perm_change_auto', { noteId: id, targetUid: targetUid, detail: '권한 변경 자동 승인: ' + permShort(perms) });
           N.toast('권한이 바로 변경되었어요.', 'success');
         } else {
@@ -1620,7 +1620,7 @@
         inbox.ownerEmail = inbox.ownerEmail || S.inbox[noteId].ownerEmail || '';
       }
       const multi = {}; multi['noteShares/' + noteId + '/' + S.uid] = upd; multi['userShareInbox/' + S.uid + '/' + noteId] = inbox;
-      await userRef('').update(multi);
+      await userRef().update(multi);
       N.logAdmin(accept ? 'share.accept' : 'share.decline', { noteId: noteId, targetUid: S.uid, detail: accept ? '공유 수락' : '공유 거절' });
       if (accept) {
         N.toast('공유를 수락했어요. 이제 노트를 함께 편집할 수 있어요.', 'success');

@@ -335,6 +335,16 @@ def no_denied(page, label=""):
     return d
 
 
+def path_errors(page):
+    return page.evaluate("window.__mockPathErrors || []")
+
+
+def no_path_errors(page, label=""):
+    pe = path_errors(page)
+    C.check("0 invalid-path errors (real RTDB path validation) " + label, len(pe) == 0, str(pe[:4]))
+    return pe
+
+
 def no_hard_delete(page, label=""):
     ops = page.evaluate("window.__mockOps || []")
     bad = [o for o in ops if o.get("op") == "remove" or (o.get("op") == "set" and o.get("value") is None)]
@@ -508,6 +518,7 @@ def main():
             new_user_rec = mock_get(p_signup, "users/" + uid_new)
             C.check("signup wrote users/{uid} status pending + createdAt === updatedAt (atomic)", new_user_rec and new_user_rec.get("status") == "pending" and new_user_rec.get("createdAt") == new_user_rec.get("updatedAt"), str(new_user_rec))
             C.check("signup wrote signupPending + signupQueue + emailIndex + accessLog(signup)", mock_get(p_signup, "signupPending/" + uid_new) is not None and mock_get(p_signup, "signupQueue/" + uid_new) is True and mock_get(p_signup, "emailIndex/newbie@note,test") is not None)
+            C.check("signup ensureProfile root update succeeded with 0 invalid-path errors", p_signup.evaluate("window.__mockPathErrors.length") == 0, str(p_signup.evaluate("window.__mockPathErrors")))
             logs = mock_get(p_signup, "accessLogs") or {}
             C.check("accessLog auth.signup has screen info + ip", any(l.get("event") == "auth.signup" and l.get("uid") == uid_new and l.get("screenW") for l in logs.values()), "")
             C.check("pending user cannot create notes (SDK write notes denied)", sdk_write(p_signup, "notes/n-pending-new", {"ownerUid": uid_new}) == "PERMISSION_DENIED")
@@ -827,6 +838,7 @@ def main():
             pu.click("#btnShareInvite")
             pu.wait_for_function("!!(window.__mockGet('noteShares/n-user1/uid-mate'))")
             no_denied(pu, "share invite")
+            no_path_errors(pu, "share invite multi-path (noteShares + userShareInbox)")
 
             # ── 실시간 협업 제한: 혼자 쓰는 노트(활성 협업자 없음) → 버튼 비활성 + 안내 + 규칙 차단 (관리자 예외) ──
             pu.click('.tab-glass[data-wstab="mine"]')
@@ -1696,6 +1708,7 @@ def main():
             pa.click("#bulkApplyBtn")
             pa.wait_for_function("window.__mockGet('userModeration/uid-user').maxNotesOverride === -1")
             C.check("bulk reset → -1 sentinel (no hard delete)", mock_get(pa, "userModeration/uid-mate").get("maxNotesOverride") == -1)
+            no_path_errors(pa, "admin bulk maxNotes multi-path (userModeration + adminLogs)")
             # CSV export (UTF-8 BOM + formula neutralization)
             pa.uncheck("#accSelectAll")
             pa.wait_for_timeout(100)
@@ -2624,6 +2637,61 @@ def main():
             admin_tab(pa, "overview")
             C.check("overview final: active realtime sessions 0", pa.locator("#stRtActive").inner_text() == "0")
             no_denied(pa, "admin final")
+
+            # ─────────────────────────────────────────────────────────────
+            # 경로 검증 회귀 (실제 RTDB v10 compat: db.ref('') / child('') / 잘못된 문자 → throw)
+            #  · 수정 전 코드는 userRef('') / db.ref('') 를 썼고 실제 SDK 에서 시작 크래시가 났다.
+            #  · 강화된 mock 이 같은 규칙으로 throw 하므로 이 검증이 통과해야 회귀가 막힌다.
+            # ─────────────────────────────────────────────────────────────
+            C.set_group("refpath")
+            no_path_errors(pu, "user after login/notes/limit-request/share flows")
+            no_path_errors(pa, "admin after bulk-update/settings flows")
+            no_path_errors(po, "other after shared-note flows")
+            no_path_errors(pm, "mate after shared-note flows")
+            C.check("login ensureProfile: user session loaded into workspace with profile present", pu.evaluate("document.getElementById('viewWorkspace').hidden") is False and mock_get(pu, "users/uid-user") is not None)
+            C.check("sharing multi-path update wrote noteShares + userShareInbox branches (root update)", mock_get(pu, "noteShares/n-user1/uid-other") is not None and mock_get(pu, "userShareInbox/uid-other/n-user1") is not None)
+            C.check("admin bulk-update multi-path wrote userModeration + adminLogs (root update)", mock_get(pa, "userModeration/uid-user") is not None and any(l.get("event") == "admin.bulk_limit_update" for l in (mock_get(pa, "adminLogs") or {}).values()))
+
+            path_probe = pu.evaluate("""() => {
+              const out = {};
+              const db = firebase.database();
+              const tryCall = (fn) => { try { fn(); return 'NO_THROW'; } catch (e) { return (e && e.message) || 'ERR'; } };
+              const root = db.ref();
+              out.rootKey = root.key;
+              out.emptyRef = tryCall(() => db.ref(''));
+              out.spaceRef = tryCall(() => db.ref('   '));
+              out.dotRef = tryCall(() => db.ref('notes/n.bad'));
+              out.hashRef = tryCall(() => db.ref('notes/a#b'));
+              out.dollarRef = tryCall(() => db.ref('notes/a$b'));
+              out.bracketRef = tryCall(() => db.ref('notes/a[b]'));
+              out.childEmpty = tryCall(() => db.ref('notes').child(''));
+              out.childSpace = tryCall(() => db.ref('notes').child('  '));
+              out.childDot = tryCall(() => db.ref('notes').child('a.b'));
+              out.valid = tryCall(() => db.ref('notes/n-user1'));
+              out.rootValid = tryCall(() => db.ref().child('notes'));
+              return out;
+            }""")
+            MSG = 'child failed: path argument was an invalid path = '
+            C.check("db.ref() with no argument returns the root reference (key null)", path_probe.get("rootKey") is None, str(path_probe.get("rootKey")))
+            C.check("db.ref('') throws real v10 compat invalid-path Error", path_probe.get("emptyRef", "").startswith(MSG + '""'), path_probe.get("emptyRef"))
+            C.check("db.ref('   ') throws invalid-path Error (whitespace-only)", path_probe.get("spaceRef", "").startswith(MSG), path_probe.get("spaceRef"))
+            C.check("db.ref with '.' throws invalid-path Error", path_probe.get("dotRef", "").startswith(MSG), path_probe.get("dotRef"))
+            C.check("db.ref with '#' throws invalid-path Error", path_probe.get("hashRef", "").startswith(MSG), path_probe.get("hashRef"))
+            C.check("db.ref with '$' throws invalid-path Error", path_probe.get("dollarRef", "").startswith(MSG), path_probe.get("dollarRef"))
+            C.check("db.ref with '[' / ']' throws invalid-path Error", path_probe.get("bracketRef", "").startswith(MSG), path_probe.get("bracketRef"))
+            C.check("ref.child('') throws invalid-path Error", path_probe.get("childEmpty", "").startswith(MSG + '""'), path_probe.get("childEmpty"))
+            C.check("ref.child('  ') throws invalid-path Error", path_probe.get("childSpace", "").startswith(MSG), path_probe.get("childSpace"))
+            C.check("ref.child with '.' throws invalid-path Error", path_probe.get("childDot", "").startswith(MSG), path_probe.get("childDot"))
+            C.check("valid paths (db.ref('notes/...'), db.ref().child('notes')) do not throw", path_probe.get("valid") == "NO_THROW" and path_probe.get("rootValid") == "NO_THROW", str(path_probe.get("valid")) + "/" + str(path_probe.get("rootValid")))
+            # 수정 전 패턴(db.ref('').update(...))은 실제 SDK 처럼 실패해야 한다 — 회귀 증명
+            old_pattern = pu.evaluate("""async () => {
+              try { await firebase.database().ref('').update({ 'adminLogs/legacy-probe': { probe: true } }); return 'NO_THROW'; }
+              catch (e) { return (e && e.message) || 'ERR'; }
+            }""")
+            C.check("pre-fix pattern db.ref('').update(...) throws (would crash real app before fix)", old_pattern.startswith(MSG + '""'), old_pattern)
+            C.check("mock records invalid-path errors (__mockPathErrors)", pu.evaluate("Array.isArray(window.__mockPathErrors) && window.__mockPathErrors.length >= 9") is True, str(pu.evaluate("window.__mockPathErrors.length")))
+            pu.evaluate("window.__mockClearPathErrors && window.__mockClearPathErrors(); 0")
+            C.set_group("admin")
 
             # ── 최종: 콘솔 에러 0 / 하드 삭제 0 ──
             for pg_name, page_obj in [("user", pu), ("other", po), ("mate", pm), ("admin", pa)]:

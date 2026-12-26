@@ -62,6 +62,7 @@
   window.__mockOps = [];
   window.__mockReads = [];
   window.__mockDenied = [];
+  window.__mockPathErrors = [];
   window.__mockRuleChecks = 0;
   let listeners = [];
   let pushSeq = 0;
@@ -86,6 +87,23 @@
     return v;
   }
   function normPath(p) { return String(p || '').split('/').filter(Boolean).join('/'); }
+  /* ── 실제 Firebase RTDB JS SDK v10 compat 와 동일한 경로 검증 ─────────────
+     · db.ref() (인수 없음, undefined) → 루트 참조 (정상)
+     · db.ref('') / db.ref('   ') / ref.child('') → 동기 throw
+     · 경로에 ".", "#", "$", "[", "]", 제어문자 포함 → 동기 throw
+     실제 SDK 메시지: child failed: path argument was an invalid path = "". ...
+     (예전에는 '' 를 조용히 루트로 정규화해 프로덕션 크래시를 숨겼다) */
+  const INVALID_PATH_CHARS_RE = /[.#$\[\]\u0000-\u001F\u007F]/;
+  function invalidPathError(p) {
+    return new Error('child failed: path argument was an invalid path = "' + String(p) + '". Paths must be non-empty strings and can\'t contain ".", "#", "$", "[", or "]".');
+  }
+  function validatePathArg(p) {
+    if (typeof p !== 'string' || p.trim() === '' || INVALID_PATH_CHARS_RE.test(p)) {
+      const e = invalidPathError(p);
+      try { window.__mockPathErrors.push({ path: String(p), message: e.message }); } catch (_) {}
+      throw e;
+    }
+  }
   function getPath(path) {
     const segs = normPath(path).split('/').filter(Boolean);
     let cur = DB;
@@ -204,7 +222,7 @@
     path = normPath(path);
     return {
       key: path.split('/').pop() || null,
-      child(p) { return makeRef(path ? path + '/' + p : p); },
+      child(p) { validatePathArg(p); return makeRef(path ? path + '/' + p : p); },
       once() {
         window.__mockReads.push(path);
         if (!checkRead(path)) return Promise.reject(permissionError('read', path));
@@ -415,7 +433,11 @@
     database() { return dbObj; },
   };
   const dbObj = {
-    ref(path) { return makeRef(path); },
+    ref(path) {
+      if (path === undefined) return makeRef('');
+      validatePathArg(path);
+      return makeRef(path);
+    },
     ServerValue: { TIMESTAMP: { '.sv': 'timestamp' } },
   };
   /* 실제 compat SDK 처럼 firebase.database.ServerValue.TIMESTAMP 노출 (Q.serverTs 가 placeholder 를 쓰도록) */
@@ -433,6 +455,7 @@
   window.__mockGet = function (path) { return getPath(path); };
   window.__mockDump = function () { return deepClone(DB); };
   window.__mockClearOps = function () { window.__mockOps.length = 0; window.__mockReads.length = 0; window.__mockDenied.length = 0; };
+  window.__mockClearPathErrors = function () { window.__mockPathErrors.length = 0; };
   /* 예약된 onDisconnect 작업을 서버가 대신 실행하는 것처럼 처리한다 (규칙 평가 포함 · 하드 삭제 없음). */
   window.__mockFireDisconnect = function () {
     const ops = pendingDisconnects.splice(0);

@@ -1176,7 +1176,7 @@
     const multi = {};
     multi['noteShares/' + noteId + '/' + tuid] = share;
     multi['userShareInbox/' + tuid + '/' + noteId] = inbox;
-    await db.ref('').update(multi);
+    await db.ref().update(multi);
   }
   function inboxFromShare(noteId, note, share, updatedAtOverride) {
     return { noteId: noteId, ownerUid: note.ownerUid, ownerEmail: note.ownerEmail || '', status: share.status, adminApproved: share.adminApproved, forced: share.forced, perms: share.perms, invitedBy: share.invitedBy, createdAt: share.createdAt, updatedAt: updatedAtOverride || share.updatedAt, deleted: share.deleted };
@@ -1711,7 +1711,7 @@
     }
     const lk = N.pushKey('adminLogs');
     multi['adminLogs/' + lk] = { event: 'admin.bulk_limit_update', actorUid: A.uid, actorEmail: A.email, actorRole: 'admin', ts: now, detail: ('일괄 노트 한도: ' + mode + ' ' + (mode === 'reset' ? '-1(기본값)' : val) + ' · ' + applied + '명 · ' + targets.map((t) => t.uid).join(',').slice(0, 300)).slice(0, 500), deleted: false };
-    try { await db.ref('').update(multi); N.toast(applied + '명의 노트 한도를 일괄 변경했어요.', 'success'); } catch (e) { N.toast('일괄 변경하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+    try { await db.ref().update(multi); N.toast(applied + '명의 노트 한도를 일괄 변경했어요.', 'success'); } catch (e) { N.toast('일괄 변경하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
   }
   async function bulkRtLimits() {
     const period = $('#bulkRtPeriod').value;
@@ -1738,7 +1738,7 @@
     }
     const lk = N.pushKey('adminLogs');
     multi['adminLogs/' + lk] = { event: 'admin.bulk_rt_limit_update', actorUid: A.uid, actorEmail: A.email, actorRole: 'admin', ts: now, detail: ('일괄 실시간 한도: ' + period + ' ' + mode + ' ' + (mode === 'reset' ? '-1(기본값)' : val) + ' · ' + applied + '명 · ' + targets.map((t) => t.uid).join(',').slice(0, 240)).slice(0, 500), deleted: false };
-    try { await db.ref('').update(multi); N.toast(applied + '명의 실시간 한도를 일괄 변경했어요.', 'success'); } catch (e) { N.toast('일괄 변경하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
+    try { await db.ref().update(multi); N.toast(applied + '명의 실시간 한도를 일괄 변경했어요.', 'success'); } catch (e) { N.toast('일괄 변경하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error'); }
   }
   function openEditLimitModal(uid) {
     const u = (A.d.users || {})[uid] || {};
