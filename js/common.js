@@ -478,6 +478,25 @@
   N.emptySnapshot = function () { return { empty: true, title: '', deleted: false }; };
   N.validLinkUrl = function (url) { return /^https?:\/\/[^\s]+$/i.test(String(url || '').trim()); };
 
+  /* ── ServerValue.TIMESTAMP 센티널 가드 ─────────────────────────────────
+     firebase.database.ServerValue.TIMESTAMP = { ".sv": "timestamp" } 는 쓰기 시 서버가
+     '그 순간의 시각'으로 해석한다. createdAt 은 규칙상 불변(newData.createdAt === data.createdAt)
+     이므로, 캐시된 노트에 해석 전 센티널이 남은 채 다시 쓰면 첫 저장이 PERMISSION_DENIED 로
+     거부된다(2026-12-26: 노트 생성·복제 직후 첫 저장 실패 버그). 캐시에는 항상 서버가 해석한
+     숫자 값을 넣고, 쓰기 직전에도 createdAt 센티널이 남아 있으면 조용히 보내지 않고 거부한다.
+     (updatedAt·deletedAt·lockedAt·transferredAt 은 쓰면서 N.SV() 로 새로 찍는 값이라 센티널이 정상) */
+  N.isTsSentinel = function (v) { return !!(v && typeof v === 'object' && !Array.isArray(v) && v['.sv'] === 'timestamp'); };
+  N.hasCreatedAtSentinel = function (note) { return !!(note && typeof note === 'object' && N.isTsSentinel(note.createdAt)); };
+  // 노트 전체 쓰기 직전 가드: createdAt 이 서버 해석된 숫자가 아니면 쓰지 않는다.
+  N.assertNoteWritable = function (note) {
+    if (!note || N.hasCreatedAtSentinel(note) || !Number.isFinite(note.createdAt)) {
+      const e = new Error('NOTE_TS_SENTINEL: ServerValue.TIMESTAMP 센티널이 남아 있는 노트는 저장할 수 없어요 (createdAt)');
+      e.code = 'NOTE_TS_SENTINEL';
+      throw e;
+    }
+    return note;
+  };
+
   /* ── 토스트 / 모달 ───────────────────────────────────────────────────── */
   N.toast = function (msg, type, ms) {
     let host = document.getElementById('toastHost');

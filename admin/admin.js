@@ -537,6 +537,18 @@
     }).join('') : '<p class="muted-note">편집 기록이 없어요.</p>';
   }
 
+  /* 노트 전체 쓰기 공통 커밋 — createdAt 에 미해석 ServerValue.TIMESTAMP 센티널이 남아 있으면
+     쓰지 않고 거부하고(불변 createdAt 규칙), 쓰기 직후 서버가 해석한 스냅샷을 캐시에 반영한다. */
+  async function commitAdminNote(id, newNote) {
+    N.assertNoteWritable(newNote);
+    await db.ref('notes/' + id).set(newNote);
+    try {
+      const s = await db.ref('notes/' + id).once('value');
+      if (s.exists() && A.d) { A.d.notes = A.d.notes || {}; A.d.notes[id] = s.val(); }
+    } catch (_) {}
+    return newNote;
+  }
+
   async function adminNoteWrite(id, newContent, opts) {
     const note = notes()[id]; if (!note) return false;
     const o = opts || {};
@@ -551,7 +563,7 @@
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
     delete newNote.deletedAt; delete newNote.deletedBy;
     const before = N.snapshotOfNote(note);
-    await db.ref('notes/' + id).set(newNote);
+    await commitAdminNote(id, newNote);
     const rev = newNote.revNumber;
     await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({
       revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(),
@@ -611,7 +623,7 @@
       const c = N.contentFromNote(note);
       const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid, deleted: del });
       if (del) { newNote.deletedAt = sv(); newNote.deletedBy = A.uid; } else { delete newNote.deletedAt; delete newNote.deletedBy; }
-      await db.ref('notes/' + id).set(newNote);
+      await commitAdminNote(id, newNote);
       const rev = newNote.revNumber;
       await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: del ? '소프트 삭제' : '복구', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
       await N.logAdmin(del ? 'note.delete' : 'note.restore', { noteId: id, detail: del ? '관리자 휴지통 이동' : '관리자 복구' });
@@ -625,7 +637,7 @@
       const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
       if (lock) { newNote.locked = true; newNote.lockReason = '관리자 잠금'; newNote.lockedBy = A.uid; newNote.lockedAt = sv(); }
       else { delete newNote.locked; delete newNote.lockReason; delete newNote.lockedBy; delete newNote.lockedAt; }
-      await db.ref('notes/' + id).set(newNote);
+      await commitAdminNote(id, newNote);
       const rev = newNote.revNumber;
       await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: lock ? '노트 잠금' : '노트 잠금 해제', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
       await N.logAdmin(lock ? 'note.lock' : 'note.unlock', { noteId: id, detail: lock ? '노트 잠금' : '노트 잠금 해제' });
@@ -654,7 +666,7 @@
         const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
         if (lock) { newNote.locked = true; newNote.lockReason = '관리자 일괄 잠금'; newNote.lockedBy = A.uid; newNote.lockedAt = sv(); }
         else { delete newNote.locked; delete newNote.lockReason; delete newNote.lockedBy; delete newNote.lockedAt; }
-        await db.ref('notes/' + id).set(newNote);
+        await commitAdminNote(id, newNote);
         const rev = newNote.revNumber;
         await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: lock ? '관리자 일괄 잠금' : '관리자 일괄 잠금 해제', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
         done++;
@@ -684,7 +696,7 @@
       try {
         const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid, deleted: del });
         if (del) { newNote.deletedAt = sv(); newNote.deletedBy = A.uid; } else { delete newNote.deletedAt; delete newNote.deletedBy; }
-        await db.ref('notes/' + id).set(newNote);
+        await commitAdminNote(id, newNote);
         const rev = newNote.revNumber;
         await db.ref('noteHistory/' + id + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: del ? '소프트 삭제' : '복구', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
         done++;
@@ -780,8 +792,8 @@
     const oldUid = note.ownerUid;
     let nuEmail = newEmail;
     if (!nuEmail) { try { const s = await db.ref('users/' + newUid + '/email').once('value'); nuEmail = s.val() || ''; } catch (_) {} }
-    const newNote = Object.assign({}, note, { ownerUid: newUid, ownerEmail: nuEmail || '', previousOwnerUid: oldUid, transferredAt: sv(), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
-    await db.ref('notes/' + id).set(newNote);
+    const newNote = N.assertNoteWritable(Object.assign({}, note, { ownerUid: newUid, ownerEmail: nuEmail || '', previousOwnerUid: oldUid, transferredAt: sv(), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid }));
+    await commitAdminNote(id, newNote);
     await db.ref('userNotes/' + oldUid + '/' + id).set({ active: false, deleted: true, transferred: true, transferredTo: newUid, updatedAt: sv() });
     await db.ref('userNotes/' + newUid + '/' + id).set({ active: true, deleted: false, transferredFrom: oldUid, updatedAt: sv() });
     // 새 소유자에게 가 있던 공유 행은 소프트 해제
@@ -1061,7 +1073,7 @@
       const lm = N.linksMapForWrite(content.links, note, A.uid);
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
-      await db.ref('notes/' + id).set(newNote);
+      await commitAdminNote(id, newNote);
       const rev = newNote.revNumber;
       const parts = Object.assign({}, draftNow.participants || {});
       parts[A.uid] = { email: A.email, role: 'admin', joinedAt: (parts[A.uid] && parts[A.uid].joinedAt) || Date.now() };
@@ -1109,7 +1121,7 @@
         const lm = N.linksMapForWrite(content.links, note, A.uid);
         if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
         delete newNote.deletedAt; delete newNote.deletedBy;
-        await db.ref('notes/' + noteId).set(newNote);
+        await commitAdminNote(noteId, newNote);
         const rev = newNote.revNumber;
         await db.ref('noteHistory/' + noteId + '/' + revKey(rev)).set({
           revNumber: rev, editType: 'realtime', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(),
@@ -1425,7 +1437,7 @@
       await db.ref('publicLinks/' + slug).set({ noteId: nid, slug: slug, perms: perms, active: true, deleted: false, expiresAt: expiresAt, createdBy: A.uid, createdByEmail: A.email, createdAt: now, updatedAt: now });
       // notes/{noteId}/publicSlug (관리자 전용 필드) — rev 증가와 함께 기록
       const newNote = Object.assign({}, note, { publicSlug: slug, revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
-      await db.ref('notes/' + nid).set(newNote);
+      await commitAdminNote(nid, newNote);
       await db.ref('noteHistory/' + nid + '/' + revKey(newNote.revNumber)).set({ revNumber: newNote.revNumber, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: '외부 공개 링크 연결', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
       await N.logAdmin('publiclink.create', { noteId: nid, detail: '외부 공개 링크 생성: /share/?p=' + slug + ' · 권한 ' + permShort(Object.assign({}, perms, { delete: false })) });
       N.toast('외부 공개 링크를 만들었어요: /share/?p=' + slug, 'success');
@@ -1465,7 +1477,7 @@
       const note = notes()[l.noteId];
       if (note && note.publicSlug === slug) {
         const newNote = Object.assign({}, note, { publicSlug: '', revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: A.uid });
-        await db.ref('notes/' + l.noteId).set(newNote);
+        await commitAdminNote(l.noteId, newNote);
         await db.ref('noteHistory/' + l.noteId + '/' + revKey(newNote.revNumber)).set({ revNumber: newNote.revNumber, editType: 'normal', editorUid: A.uid, editorEmail: A.email, editorRole: 'admin', createdAt: sv(), summary: '외부 공개 링크 해제', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
       }
       await N.logAdmin('publiclink.revoke', { noteId: l.noteId, detail: '외부 공개 링크 해제: ' + slug });

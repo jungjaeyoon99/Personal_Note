@@ -2693,6 +2693,106 @@ def main():
             pu.evaluate("window.__mockClearPathErrors && window.__mockClearPathErrors(); 0")
             C.set_group("admin")
 
+            # ─────────────────────────────────────────────────────────────
+            # first-save 회귀 (2026-12-26): 노트 생성·복제 '직후' 처음 누른 저장이
+            #   PERMISSION_DENIED 로 거부되고 두 번째부터 저장되던 버그 (사용자 신고 #13733)
+            #  · 원인: S.notes[id] 에 createdAt: {".sv":"timestamp"} 센티널이 남아, 첫 저장이
+            #    불변 createdAt 규칙(newData.createdAt === data.createdAt)을 위반.
+            #  · 재현: 생성/복제 직후 리스너 타이머(setTimeout 0)가 캐시를 덮기 전에,
+            #    MutationObserver(마이크로태스크)에서 Date.now() 가 createdAt 보다 커진 뒤
+            #    #btnSaveNote 를 '딱 한 번' 클릭한다.
+            # ─────────────────────────────────────────────────────────────
+            C.set_group("firstsave")
+            ctx_fs, _ = make_context(browser, build_seed(), base)
+            errs_fs = all_errs.setdefault("firstsave", [])
+            p_fs = new_page(ctx_fs, uid="uid-user", errs=errs_fs, url=base)
+            p_fs.wait_for_selector("#viewWorkspace:not([hidden])")
+            p_fs.wait_for_function("document.getElementById('cntMine').textContent !== '0'")
+            clear_denied(p_fs)
+
+            # A) createNote → 같은 마이크로태스크에서 첫 저장 클릭
+            p_fs.evaluate("""() => {
+              window.__fs = { clicks: 0, before: null, id: null, peekAtCreate: null, peekIsSentinel: null };
+              const ed = document.getElementById('noteEditor');
+              const mo = new MutationObserver(() => {
+                if (ed.hidden || window.__fs.clicks > 0) return;
+                const all = window.__mockGet('notes') || {};
+                const id = Object.keys(all).find((k) => all[k] && all[k].ownerUid === 'uid-user' && all[k].title === '새 노트');
+                if (!id) return;
+                mo.disconnect();
+                window.__fs.id = id;
+                window.__fs.before = { createdAt: all[id].createdAt, revNumber: all[id].revNumber };
+                const pk = window.NoteState && window.NoteState.peek ? window.NoteState.peek(id) : null;
+                window.__fs.peekAtCreate = pk ? pk.createdAt : null;
+                window.__fs.peekIsSentinel = !!(pk && typeof pk.createdAt === 'object');
+                window.__fs.clicks++;
+                const t0 = Date.now(); while (Date.now() - t0 < 5) {} // createdAt 보다 반드시 뒤 시각
+                document.getElementById('btnSaveNote').click();
+              });
+              mo.observe(ed, { attributes: true, attributeFilter: ['hidden'] });
+            }""")
+            p_fs.click("#btnNewNote")
+            p_fs.wait_for_selector("#templatePicker")
+            p_fs.click('.tpl-chip[data-tpl="blank"]')
+            p_fs.wait_for_timeout(900)
+            fs_state = p_fs.evaluate("window.__fs")
+            fs_id = fs_state.get("id")
+            fs_note = mock_get(p_fs, "notes/" + fs_id) if fs_id else None
+            fs_hist = mock_get(p_fs, "noteHistory/" + fs_id) if fs_id else None
+            fs_peek = p_fs.evaluate("(id) => (window.NoteState && window.NoteState.peek) ? window.NoteState.peek(id) : null", fs_id) if fs_id else None
+            C.check("firstsave(create): Save clicked exactly once immediately after createNote", fs_state.get("clicks") == 1 and bool(fs_id), str(fs_state))
+            C.check("firstsave(create): S.notes[id].createdAt is a real number right after createNote (never {'.sv':'timestamp'})", fs_state.get("peekIsSentinel") is False and isinstance(fs_state.get("peekAtCreate"), (int, float)) and not isinstance(fs_state.get("peekAtCreate"), bool) and fs_state.get("peekAtCreate") == fs_state["before"]["createdAt"], "%s / %s" % (fs_state.get("peekAtCreate"), fs_state["before"]["createdAt"]))
+            C.check("firstsave(create): cached S.notes[id].createdAt still a number after save", bool(fs_peek) and isinstance(fs_peek.get("createdAt"), (int, float)) and not isinstance(fs_peek.get("createdAt"), bool), str(fs_peek and fs_peek.get("createdAt")))
+            C.check("firstsave(create): the very first Save succeeds on the first click → rev 1→2 + history rev 2", bool(fs_note) and fs_state["before"]["revNumber"] == 1 and fs_note.get("revNumber") == 2 and any(h.get("revNumber") == 2 for h in (fs_hist or {}).values()), str(fs_note and fs_note.get("revNumber")))
+            C.check("firstsave(create): RTDB createdAt did not change across the first save", bool(fs_note) and fs_note.get("createdAt") == fs_state["before"]["createdAt"], "%s vs %s" % (fs_note and fs_note.get("createdAt"), fs_state["before"]["createdAt"]))
+            C.check("firstsave(create): first Save shows '저장했어요. (rev 2)' and 0 PERMISSION_DENIED", any("저장했어요. (rev 2)" in t for t in toast_texts(p_fs)) and len(denied(p_fs)) == 0, "%s / %s" % (toast_texts(p_fs), denied(p_fs)[:3]))
+            C.check("firstsave(create): editor closes into viewer after the first Save (no second-click needed)", p_fs.locator("#noteViewer").is_visible() and p_fs.locator("#noteEditor").is_hidden())
+
+            # B) duplicateNote → 같은 마이크로태스크에서 편집→첫 저장 클릭
+            clear_denied(p_fs)
+            p_fs.click('#noteList [data-note="n-user1"]')
+            p_fs.wait_for_selector("#noteViewer:not([hidden])")
+            p_fs.evaluate("""() => {
+              window.__fs2 = { clicks: 0, before: null, id: null, peekAtDuplicate: null, peekIsSentinel: null };
+              const list = document.getElementById('noteList');
+              const mo = new MutationObserver(() => {
+                if (window.__fs2.clicks > 0) return;
+                const all = window.__mockGet('notes') || {};
+                const id = Object.keys(all).find((k) => all[k] && all[k].ownerUid === 'uid-user' && String(all[k].title || '').endsWith('(복사본)'));
+                if (!id) return;
+                mo.disconnect();
+                window.__fs2.id = id;
+                window.__fs2.before = { createdAt: all[id].createdAt, revNumber: all[id].revNumber };
+                const pk = window.NoteState && window.NoteState.peek ? window.NoteState.peek(id) : null;
+                window.__fs2.peekAtDuplicate = pk ? pk.createdAt : null;
+                window.__fs2.peekIsSentinel = !!(pk && typeof pk.createdAt === 'object');
+                window.__fs2.clicks++;
+                const t0 = Date.now(); while (Date.now() - t0 < 5) {} // createdAt 보다 반드시 뒤 시각
+                document.getElementById('btnEditNote').click();
+                document.getElementById('btnSaveNote').click();
+              });
+              mo.observe(list, { childList: true, subtree: true });
+            }""")
+            p_fs.click("#btnDuplicateNote")
+            p_fs.wait_for_timeout(900)
+            fs2 = p_fs.evaluate("window.__fs2")
+            dup_fs_id = fs2.get("id")
+            dup_fs_note = mock_get(p_fs, "notes/" + dup_fs_id) if dup_fs_id else None
+            dup_fs_hist = mock_get(p_fs, "noteHistory/" + dup_fs_id) if dup_fs_id else None
+            dup_fs_peek = p_fs.evaluate("(id) => (window.NoteState && window.NoteState.peek) ? window.NoteState.peek(id) : null", dup_fs_id) if dup_fs_id else None
+            C.check("firstsave(duplicate): edit+Save clicked once immediately after duplicateNote", fs2.get("clicks") == 1 and bool(dup_fs_id), str(fs2))
+            C.check("firstsave(duplicate): S.notes[dupId].createdAt is a real number right after duplicateNote (never {'.sv':'timestamp'})", fs2.get("peekIsSentinel") is False and isinstance(fs2.get("peekAtDuplicate"), (int, float)) and not isinstance(fs2.get("peekAtDuplicate"), bool) and fs2.get("peekAtDuplicate") == fs2["before"]["createdAt"], "%s / %s" % (fs2.get("peekAtDuplicate"), fs2["before"]["createdAt"]))
+            C.check("firstsave(duplicate): cached S.notes[dupId].createdAt still a number after save", bool(dup_fs_peek) and isinstance(dup_fs_peek.get("createdAt"), (int, float)) and not isinstance(dup_fs_peek.get("createdAt"), bool), str(dup_fs_peek and dup_fs_peek.get("createdAt")))
+            C.check("firstsave(duplicate): the very first Save succeeds on the first click → rev 1→2 + history rev 2", bool(dup_fs_note) and fs2["before"]["revNumber"] == 1 and dup_fs_note.get("revNumber") == 2 and any(h.get("revNumber") == 2 for h in (dup_fs_hist or {}).values()), str(dup_fs_note and dup_fs_note.get("revNumber")))
+            C.check("firstsave(duplicate): RTDB createdAt did not change across the first save", bool(dup_fs_note) and dup_fs_note.get("createdAt") == fs2["before"]["createdAt"], "%s vs %s" % (dup_fs_note and dup_fs_note.get("createdAt"), fs2["before"]["createdAt"]))
+            C.check("firstsave(duplicate): first Save shows '저장했어요. (rev 2)' and 0 PERMISSION_DENIED", any("저장했어요. (rev 2)" in t for t in toast_texts(p_fs)) and len(denied(p_fs)) == 0, "%s / %s" % (toast_texts(p_fs), denied(p_fs)[:3]))
+            C.check("firstsave(duplicate): editor closes into viewer after the first Save (no second-click needed)", p_fs.locator("#noteViewer").is_visible() and p_fs.locator("#noteEditor").is_hidden())
+            no_path_errors(p_fs, "firstsave page")
+            no_hard_delete(p_fs, "firstsave page")
+            p_fs.close()
+            ctx_fs.close()
+            C.set_group("admin")
+
             # ── 최종: 콘솔 에러 0 / 하드 삭제 0 ──
             for pg_name, page_obj in [("user", pu), ("other", po), ("mate", pm), ("admin", pa)]:
                 no_hard_delete(page_obj, pg_name)

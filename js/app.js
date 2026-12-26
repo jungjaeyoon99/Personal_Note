@@ -34,6 +34,25 @@
   function isMaint() { return S.settings && S.settings.maintenanceMode === true; }
   function curNote() { return S.currentNoteId ? S.notes[S.currentNoteId] : null; }
 
+  /* ── 노트 캐시 동기화 헬퍼 (ServerValue.TIMESTAMP 센티널 방지) ──────────
+     notes/{id}.set() 에 N.SV() 를 보내면 서버는 숫자로 해석하지만, 클라이언트 메모리에는
+     {".sv":"timestamp"} 그대로 남는다. 그 상태로 바로 저장하면 불변 createdAt 규칙에 걸려
+     첫 저장이 PERMISSION_DENIED 가 되므로(2026-12-26 수정), 쓰기 직후에는 항상 서버 값을
+     다시 읽어 캐시에 넣는다. */
+  async function readFreshNote(id) {
+    try { const s = await userRef('notes/' + id).once('value'); return s.exists() ? s.val() : null; } catch (_) { return null; }
+  }
+  async function syncNoteCache(id) {
+    const fresh = await readFreshNote(id);
+    if (fresh) { S.notes[id] = fresh; return fresh; }
+    return null;
+  }
+  async function freshNoteBase(id, note) {
+    if (note && Number.isFinite(note.createdAt) && !N.hasCreatedAtSentinel(note)) return note;
+    const fresh = await syncNoteCache(id);
+    return fresh || note;
+  }
+
   /* ── 시작 ────────────────────────────────────────────────────────────── */
   function init() {
     bindDom();
@@ -379,7 +398,13 @@
   function subscribeNote(id) {
     if (S.noteL[id]) return;
     const cb = (s) => {
-      if (s.exists()) S.notes[id] = s.val(); else delete S.notes[id];
+      if (s.exists()) {
+        const v = s.val(); const cur = S.notes[id];
+        // 방금 서버에서 다시 읽어 채운 값(syncNoteCache)과 완전히 같으면 객체를 불필요하게
+        // 갈아치우지 않는다(내용이 하나라도 다르면 그대로 반영, 렌더 갱신은 onNoteData 가 항상 수행).
+        const same = !!(cur && v && JSON.stringify(cur) === JSON.stringify(v));
+        if (!same) S.notes[id] = v;
+      } else delete S.notes[id];
       onNoteData(id);
     };
     S.noteL[id] = cb;
@@ -1102,21 +1127,23 @@
     if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
     const rt = S.rt; rt.localEnding = true;
     const id = rt.noteId;
-    const note = Object.assign({}, S.notes[id] || {});
-    const draftNow = Object.assign({}, S.drafts[id] || rt.draft || {});
     try {
+      // 캐시에 미해석 센티널이 남아 있으면 서버 값으로 교체한 뒤 쓴다 (createdAt 불변)
+      const note = Object.assign({}, await freshNoteBase(id, S.notes[id] || {}));
+      const draftNow = Object.assign({}, S.drafts[id] || rt.draft || {});
       const content = rt.liveContent;
-      const newNote = Object.assign({}, note, {
+      const newNote = N.assertNoteWritable(Object.assign({}, note, {
         title: String(content.title || '').slice(0, 200),
         singleMode: content.singleMode === true,
         sections: N.sectionsMapForWrite(content.sections, note, S.uid),
         revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1,
         updatedAt: N.SV(), updatedBy: S.uid, deleted: false
-      });
+      }));
       const lm = N.linksMapForWrite(content.links, note, S.uid);
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
       await userRef('notes/' + id).set(newNote);
+      await syncNoteCache(id);
       const rev = newNote.revNumber;
       const parts = Object.assign({}, draftNow.participants || {});
       if (!parts[S.uid]) parts[S.uid] = { email: S.email, role: S.role, joinedAt: Date.now() };
@@ -1134,7 +1161,6 @@
       N.logAccess('realtime.end', { noteId: id });
       if (stopReason === 'time_limit') N.toast('실시간 편집 제한 시간이 만료되어 현재 내용을 저장하고 종료했습니다.', 'warn', 7000);
       else N.toast('실시간 편집을 종료하고 기록을 저장했어요.', 'success');
-      try { const s = await userRef('notes/' + id).once('value'); if (s.exists()) S.notes[id] = s.val(); } catch (_) {}
     } catch (e) {
       N.toast('실시간 편집을 저장하지 못했어요. (' + (e && e.code || 'ERR') + ')', 'error');
       rt.localEnding = false; return;
@@ -1186,14 +1212,19 @@
     const lm = N.linksMap(c.links);
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
     N.applyLabelTag(newNote, c);
-    return newNote;
+    // createdAt 에 미해석 ServerValue.TIMESTAMP 센티널이 남아 있으면 절대 내보내지 않는다
+    return N.assertNoteWritable(newNote);
   }
   async function writeNoteContent(content, summary) {
-    const id = S.currentNoteId; const note = S.notes[id]; if (!note) return null;
+    const id = S.currentNoteId; if (!S.notes[id]) return null;
+    // 캐시에 미해석 센티널이 남아 있으면 서버 값으로 교체한 뒤 쓴다
+    const note = await freshNoteBase(id, S.notes[id]);
     const newNote = buildNoteFromContent(note, content);
     const before = N.snapshotOfNote(note);
     await userRef('notes/' + id).set(newNote);
     const rev = newNote.revNumber;
+    // 쓰기 직후 서버가 해석한 스냅샷(숫자 createdAt·updatedAt, 새 revNumber)을 즉시 캐시에 반영
+    await syncNoteCache(id);
     await userRef('noteHistory/' + id + '/' + revKey(rev)).set({
       revNumber: rev, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
       summary: summary, before: before, after: N.snapshotOfNote(newNote)
@@ -1274,7 +1305,13 @@
       N.logAdmin('note.create', { noteId: id, detail: '노트 생성 · 템플릿: ' + tpl.label });
       S.tab = 'mine'; syncTabButtons();
       subscribeNote(id);
-      S.currentNoteId = id; S.notes[id] = Object.assign({}, note); delete S.notes[id].updatedAt; // 리스너 값으로 곧 갱신됨
+      // 캐시에는 반드시 서버가 해석한 스냅샷(숫자 createdAt·updatedAt)을 넣는다.
+      // N.SV() 센티널({".sv":"timestamp"})이 캐시에 남으면 바로 이어지는 첫 저장이
+      // 불변 createdAt 규칙에 걸려 PERMISSION_DENIED 가 된다(2026-12-26 수정).
+      const fresh = await readFreshNote(id);
+      const cached = fresh || Object.assign({}, note);
+      if (!fresh) { delete cached.createdAt; delete cached.updatedAt; } // 읽기 실패 시에도 센티널은 남기지 않는다
+      S.currentNoteId = id; S.notes[id] = cached;
       S.mdPreview = false; S.editorPreview = false;
       enterEditMode();
       renderNoteList();
@@ -1312,7 +1349,11 @@
       N.logAdmin('note.create', { noteId: id, detail: '노트 복제 (원본 ' + srcId + ')' });
       S.tab = 'mine'; syncTabButtons();
       subscribeNote(id);
-      S.currentNoteId = id; S.notes[id] = Object.assign({}, note); delete S.notes[id].updatedAt;
+      // 생성과 동일: 서버가 해석한 스냅샷을 캐시에 넣어 첫 저장이 불변 createdAt 규칙에 걸리지 않게 한다
+      const fresh = await readFreshNote(id);
+      const cached = fresh || Object.assign({}, note);
+      if (!fresh) { delete cached.createdAt; delete cached.updatedAt; }
+      S.currentNoteId = id; S.notes[id] = cached;
       S.editing = false; S.editContent = null; S.mdPreview = false;
       renderAll();
       N.toast('노트를 복제했어요.', 'success');
@@ -1421,12 +1462,14 @@
     if (lim !== -1 && count + ids.length > lim) { N.toast('노트 한도(' + count + ' / ' + lim + ')를 초과해 복구할 수 없어요. (선택 ' + ids.length + '개)', 'error', 6000); return; }
     let ok = 0;
     for (const id of ids) {
-      const note = S.notes[id]; const caps = noteCaps(id);
+      const caps = noteCaps(id);
       if (!caps.canDelete) { N.toast('복구 권한이 없는 노트가 있어 건너뛰었어요.', 'warn'); continue; }
-      const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: false });
+      const note = await freshNoteBase(id, S.notes[id]); if (!note) continue;
+      const newNote = N.assertNoteWritable(Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: false }));
       delete newNote.deletedAt; delete newNote.deletedBy;
       try {
         await userRef('notes/' + id).set(newNote);
+        await syncNoteCache(id);
         await userRef('noteHistory/' + id + '/' + revKey(newNote.revNumber)).set({
           revNumber: newNote.revNumber, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
           summary: '복구', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote)
@@ -1448,11 +1491,13 @@
       const count = ownedActiveCount();
       if (lim !== -1 && count >= lim) { N.toast('노트 한도(' + count + ' / ' + lim + ')를 초과해 복구할 수 없어요. 한도를 먼저 늘려 주세요.', 'error', 6000); return; }
     }
-    const newNote = Object.assign({}, note, { revNumber: (note.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: deleted });
+    const base = await freshNoteBase(id, note);
+    const newNote = N.assertNoteWritable(Object.assign({}, base, { revNumber: (base.revNumber || 0) + 1, updatedAt: N.SV(), updatedBy: S.uid, deleted: deleted }));
     if (deleted) { newNote.deletedAt = N.SV(); newNote.deletedBy = S.uid; } else { delete newNote.deletedAt; delete newNote.deletedBy; }
-    const before = N.snapshotOfNote(note);
+    const before = N.snapshotOfNote(base);
     try {
       await userRef('notes/' + id).set(newNote);
+      await syncNoteCache(id);
       const rev = newNote.revNumber;
       await userRef('noteHistory/' + id + '/' + revKey(rev)).set({
         revNumber: rev, editType: 'normal', editorUid: S.uid, editorEmail: S.email, editorRole: S.role, createdAt: N.SV(),
@@ -1821,6 +1866,11 @@
       ).join('') || '<p class="muted-note">기록이 없어요.</p>') + '</div>', { wide: true });
     $('#noteModal').querySelector('[data-close]').addEventListener('click', N.closeModal);
   }
+
+  /* 읽기 전용 진단 훅 — UI 스모크 테스트가 캐시된 노트 상태를 검사한다 (쓰기·동작 변경 없음) */
+  window.NoteState = Object.assign(window.NoteState || {}, {
+    peek: function (id) { const n = S.notes[id]; return n ? JSON.parse(JSON.stringify(n)) : null; }
+  });
 
   document.addEventListener('DOMContentLoaded', init);
   if (document.readyState !== 'loading') init();

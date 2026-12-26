@@ -226,19 +226,25 @@
     for (const l of c.links) { if (l.deleted !== true && !N.validLinkUrl(l.url)) return '링크 주소는 http:// 또는 https:// 로 시작해야 해요.'; }
     return '';
   }
+  async function readFreshGuestNote() {
+    try { const s = await db.ref('notes/' + G.noteId).once('value'); return s.exists() ? s.val() : null; } catch (_) { return null; }
+  }
   async function saveGuestEdit() {
     const c = G.editContent; if (!c) return;
     const err = validate(c); if (err) { $('#svEditMsg').hidden = false; $('#svEditMsg').textContent = err; return; }
-    const note = G.note || {};
-    const newNote = Object.assign({}, note, { title: String(c.title || '').slice(0, 200) || '제목 없는 노트', singleMode: c.singleMode === true, sections: N.sectionsMap(c.sections), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
+    let note = G.note || {};
+    // createdAt 에 미해석 ServerValue.TIMESTAMP 센티널이 남아 있으면 서버 값으로 먼저 교체한다
+    if (!Number.isFinite(note.createdAt) || N.hasCreatedAtSentinel(note)) { const fresh = await readFreshGuestNote(); if (fresh) { G.note = fresh; note = fresh; } }
+    const newNote = N.assertNoteWritable(Object.assign({}, note, { title: String(c.title || '').slice(0, 200) || '제목 없는 노트', singleMode: c.singleMode === true, sections: N.sectionsMap(c.sections), revNumber: (note.revNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' }));
     const lm = N.linksMap(c.links);
     if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
     delete newNote.deletedAt; delete newNote.deletedBy;
     try {
       await db.ref('notes/' + G.noteId).set(newNote);
       const rev = newNote.revNumber;
+      const fresh = await readFreshGuestNote(); G.note = fresh || newNote; // 서버 해석값(숫자 createdAt·updatedAt)
       await db.ref('noteHistory/' + G.noteId + '/' + revKey(rev)).set({ revNumber: rev, editType: 'normal', editorUid: 'guest', editorEmail: G.guestEmail, editorRole: 'guest', createdAt: sv(), summary: '방문자 편집', before: N.snapshotOfNote(note), after: N.snapshotOfNote(newNote) });
-      G.note = newNote; exitEdit();
+      exitEdit();
       N.toast('저장했어요. (rev ' + rev + ')', 'success');
     } catch (e) { $('#svEditMsg').hidden = false; $('#svEditMsg').textContent = '저장하지 못했어요. (' + (e && e.code || 'ERR') + ')'; }
   }
@@ -314,15 +320,17 @@
     if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
     const rt = G.rt; rt.localEnding = true;
     try {
-      const note = Object.assign({}, G.note || {});
+      let note = Object.assign({}, G.note || {});
+      if (!Number.isFinite(note.createdAt) || N.hasCreatedAtSentinel(note)) { const f = await readFreshGuestNote(); if (f) { G.note = f; note = Object.assign({}, f); } }
       const draftNow = Object.assign({}, G.draft || rt.draft || {});
       const content = rt.liveContent;
-      const newNote = Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true, sections: N.sectionsMapForWrite(content.sections, note, 'guest'), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' });
+      const newNote = N.assertNoteWritable(Object.assign({}, note, { title: String(content.title || '').slice(0, 200) || '제목 없는 노트', singleMode: content.singleMode === true, sections: N.sectionsMapForWrite(content.sections, note, 'guest'), revNumber: (note.revNumber || rt.baseRevNumber || 0) + 1, updatedAt: sv(), updatedBy: 'guest' }));
       const lm = N.linksMapForWrite(content.links, note, 'guest');
       if (Object.keys(lm).length) newNote.links = lm; else delete newNote.links;
       delete newNote.deletedAt; delete newNote.deletedBy;
       await db.ref('notes/' + G.noteId).set(newNote);
       const rev = newNote.revNumber;
+      const freshNote = await readFreshGuestNote(); G.note = freshNote || newNote; // 서버 해석값을 캐시에 반영
       const parts = Object.assign({}, draftNow.participants || {});
       if (!parts[G.guestId]) parts[G.guestId] = { email: G.guestEmail, role: 'guest', joinedAt: Date.now() };
       await db.ref('noteHistory/' + G.noteId + '/' + revKey(rev)).set({
@@ -334,7 +342,6 @@
       });
       await db.ref('realtimeDrafts/' + G.noteId).update({ active: false, stopReason: stopReason, stoppedBy: 'guest', stoppedAt: sv(), endedBy: 'guest', endedByEmail: G.guestEmail, endedAt: sv() });
       await writeGuestPresence(false);
-      G.note = newNote;
       if (stopReason === 'time_limit') N.toast('실시간 편집 제한 시간이 만료되어 현재 내용을 저장하고 종료했습니다.', 'warn', 7000);
       else N.toast('실시간 편집을 종료하고 기록을 저장했어요.', 'success');
       exitEdit();
