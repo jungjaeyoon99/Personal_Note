@@ -116,7 +116,6 @@ body.focus-mode .viewer-section .body, body.focus-mode .viewer-section .body-pla
   .topbar, .dashboard-intro, .workspace-tabs, .note-list-panel, .viewer-actions, .viewer-tools, .share-section, .site-copyright,
   .notice-banner, .maintenance-banner, .limit-bar, .rt-quota-bar, .presence-row, #toastHost, .modal-backdrop, #inboxPanel, .rt-banner, .inline-hint, #editorMetaRow { display: none !important; }
   .print-watermark.always-print { display: block !important; margin-top: 24px; padding-top: 10px; border-top: 1px solid #d5daf6; text-align: center; color: #667085; font-size: 12px; font-weight: 600; letter-spacing: .01em; }
-  .print-watermark.always-print.no-watermark { display: none !important; }
   .workspace-grid { display: block !important; }
   .panel { border: 0 !important; box-shadow: none !important; background: #fff !important; }
   .main-content { width: 100% !important; padding: 0 !important; }
@@ -159,16 +158,6 @@ body.focus-mode .viewer-section .body, body.focus-mode .viewer-section .body-pla
 .edit-row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .edit-link .link-preview { font-size: 11px; color: #8a93a3; overflow-wrap: anywhere; }
 .edit-link .link-preview.invalid { color: var(--danger); font-weight: 700; }
-
-/* ── 내보내기 워터마크 확인 모달 (Liquid Glass 미리보기) ─────────────── */
-.export-confirm-desc { margin-bottom: 12px; }
-.export-wm-preview { padding: 14px 16px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, .72); background: linear-gradient(160deg, rgba(238, 240, 255, .85), rgba(255, 255, 255, .62)); box-shadow: 0 1px 0 rgba(255, 255, 255, .85) inset, 0 10px 26px rgba(27, 39, 67, .08), 0 0 0 1px rgba(199, 205, 240, .55); backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%); transition: opacity .16s ease; }
-.export-wm-preview-label { margin-bottom: 8px; font-size: 11px; font-weight: 800; letter-spacing: .02em; color: #5148c9; }
-.export-wm-pre { margin: 0; padding: 12px 14px; border-radius: 12px; border: 1px dashed #c7cbfa; background: rgba(255, 255, 255, .82); color: #24324a; font-size: 13px; font-weight: 700; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.export-wm-preview.off { opacity: .42; }
-.export-wm-preview.off .export-wm-pre { text-decoration: line-through; }
-.export-wm-check { margin-top: 14px; }
-.export-wm-hint { margin-top: 6px; }
 
 .mod-overlay { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 18px; background: rgba(20, 25, 40, .55); backdrop-filter: blur(4px); }
 .mod-panel { width: min(480px, 100%); padding: 30px; text-align: center; }
