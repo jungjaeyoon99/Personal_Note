@@ -25,11 +25,14 @@
 
   function userRef(p) { return p ? db.ref(p) : db.ref(); }
   function isAdmin() { return S.role === 'admin'; }
-  /* ── 내보내기 워터마크 — 비관리자 산출물(.md/.txt/클립보드/인쇄) 맨 아래에만 · 저장 데이터는 건드리지 않음 ── */
-  const EXPORT_WATERMARK = '© 2026 Jeong Jae Yun';
-  function withExportWatermark(text) {
-    if (isAdmin()) return text;
-    return String(text == null ? '' : text).replace(/\s+$/, '') + '\n\n---\n' + EXPORT_WATERMARK + '\n';
+  /* ── 내보내기 워터마크 — 모든 사용자(관리자 포함) 산출물(.md/.txt/클립보드/인쇄) 맨 아래에만 · 저장 데이터는 건드리지 않음 ──
+     내보내기·복사·인쇄 버튼은 먼저 확인 모달(워터마크 포함 체크박스 기본 ON)을 거치고,
+     체크를 풀면 워터마크 없이 내보낸다. */
+  const EXPORT_WATERMARK = 'JJY Memo · © 2026 Jeong Jae Yun. All rights reserved.';
+  function withExportWatermark(text, include) {
+    const raw = String(text == null ? '' : text);
+    if (include === false) return raw;
+    return raw.replace(/\s+$/, '') + '\n\n---\n' + EXPORT_WATERMARK + '\n';
   }
   function isMaint() { return S.settings && S.settings.maintenanceMode === true; }
   function curNote() { return S.currentNoteId ? S.notes[S.currentNoteId] : null; }
@@ -776,7 +779,7 @@
     $('#btnRealtimeStart').hidden = !caps.canRealtime || note.deleted === true || rtActive;
     $('#btnDeleteNote').hidden = !caps.canDelete || note.deleted === true;
     $('#btnRestoreNote').hidden = !(isAdmin() && caps.canDelete && note.deleted === true);
-    const pwm = $('#viewerPrintWatermark'); if (pwm) pwm.classList.toggle('non-admin', !isAdmin());
+    const pwm = $('#viewerPrintWatermark'); if (pwm) { pwm.classList.add('always-print'); pwm.classList.remove('non-admin', 'no-watermark'); }
     $('#btnSharePanel').hidden = !(caps.isOwner || caps.isAdmin);
     $('#btnAdminHistory').hidden = !isAdmin();
     $('#btnJoinRealtime').hidden = !(rtActive && caps.canRealtime);
@@ -1411,17 +1414,62 @@
     if (links.length) out += '\n[링크]\n' + links.map((l) => (l.label || l.url) + ': ' + l.url).join('\n') + '\n';
     return out;
   }
-  function exportNote(kind) {
+  const EXPORT_UI = {
+    md: { title: '.md 내보내기', desc: '마크다운(.md) 파일 맨 아래에 붙을 문구를 먼저 확인해 주세요.', label: '내보내기' },
+    txt: { title: '.txt 내보내기', desc: '텍스트(.txt) 파일 맨 아래에 붙을 문구를 먼저 확인해 주세요.', label: '내보내기' },
+    copy: { title: '텍스트 복사', desc: '클립보드에 복사될 텍스트 맨 아래에 붙을 문구를 먼저 확인해 주세요.', label: '복사' },
+    print: { title: '인쇄 / PDF', desc: '인쇄물 맨 아래에 붙을 문구를 먼저 확인해 주세요.', label: '인쇄' }
+  };
+  function openExportConfirm(kind) {
     const note = curNote(); if (!note) return;
-    const base = N.safeFilename(note.title, 'note');
-    const ok = kind === 'md'
-      ? N.downloadText(base + '.md', withExportWatermark(noteToMarkdown(note)), 'text/markdown')
-      : N.downloadText(base + '.txt', withExportWatermark(noteToPlain(note)), 'text/plain');
-    if (ok) N.toast((kind === 'md' ? '.md' : '.txt') + ' 파일로 내보냈어요.', 'success'); else N.toast('내보내지 못했어요.', 'error');
+    const ui = EXPORT_UI[kind]; if (!ui) return;
+    const bd = N.openModal(
+      '<div class="modal-head"><h3>' + esc(ui.title) + '</h3><button type="button" class="btn-glass btn-xs" data-close>닫기</button></div>' +
+      '<p class="hero-description export-confirm-desc">' + esc(ui.desc) + '</p>' +
+      '<div class="export-wm-preview" id="exportWmPreview">' +
+        '<div class="export-wm-preview-label">결과물 맨 아래에 붙는 문구</div>' +
+        '<pre class="export-wm-pre" id="exportWmPreviewText">---\n' + esc(EXPORT_WATERMARK) + '</pre>' +
+      '</div>' +
+      '<label class="check export-wm-check"><input type="checkbox" id="exportWmCheck" checked> 워터마크 포함</label>' +
+      '<p class="muted-note export-wm-hint" id="exportWmHint">결과물 맨 아래에 위 문구가 붙어요.</p>' +
+      '<div class="modal-actions">' +
+        '<button type="button" class="btn-glass" data-close>취소</button>' +
+        '<button type="button" class="btn-glass-primary" id="btnExportConfirm">' + esc(ui.label) + '</button>' +
+      '</div>'
+    );
+    const chk = $('#exportWmCheck'), pv = $('#exportWmPreview'), hint = $('#exportWmHint');
+    const sync = () => {
+      const on = !!(chk && chk.checked);
+      if (pv) pv.classList.toggle('off', !on);
+      if (hint) hint.textContent = on ? '결과물 맨 아래에 위 문구가 붙어요.' : '워터마크 없이 내보내요.';
+    };
+    if (chk) chk.addEventListener('change', sync);
+    bd.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', N.closeModal));
+    $('#btnExportConfirm').addEventListener('click', () => {
+      const include = !!(chk && chk.checked);
+      N.closeModal();
+      runExport(kind, include);
+    });
+    sync();
   }
-  function copyNoteText() {
+  function runExport(kind, includeWatermark) {
     const note = curNote(); if (!note) return;
-    N.copyText(withExportWatermark(noteToPlain(note))).then((ok) => N.toast(ok ? '노트를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
+    const include = includeWatermark !== false;
+    if (kind === 'md' || kind === 'txt') {
+      const base = N.safeFilename(note.title, 'note');
+      const text = kind === 'md' ? noteToMarkdown(note) : noteToPlain(note);
+      const ok = N.downloadText(base + '.' + kind, withExportWatermark(text, include), kind === 'md' ? 'text/markdown' : 'text/plain');
+      if (ok) N.toast((kind === 'md' ? '.md' : '.txt') + ' 파일로 내보냈어요.', 'success'); else N.toast('내보내지 못했어요.', 'error');
+      return;
+    }
+    if (kind === 'copy') {
+      N.copyText(withExportWatermark(noteToPlain(note), include)).then((ok) => N.toast(ok ? '노트를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
+      return;
+    }
+    if (kind === 'print') {
+      const pwm = $('#viewerPrintWatermark'); if (pwm) pwm.classList.toggle('no-watermark', !include);
+      try { window.print(); } catch (_) {}
+    }
   }
   function copyAllLinks() {
     const note = curNote(); if (!note) return;
@@ -1734,10 +1782,10 @@
     $('#btnMdPreview').addEventListener('click', toggleMdPreview);
     $('#btnFocusMode').addEventListener('click', () => setFocusMode(!S.focus));
     $('#btnDuplicateNote').addEventListener('click', duplicateNote);
-    $('#btnExportMd').addEventListener('click', () => exportNote('md'));
-    $('#btnExportTxt').addEventListener('click', () => exportNote('txt'));
-    $('#btnCopyNote').addEventListener('click', copyNoteText);
-    $('#btnPrintNote').addEventListener('click', () => { try { window.print(); } catch (_) {} });
+    $('#btnExportMd').addEventListener('click', () => openExportConfirm('md'));
+    $('#btnExportTxt').addEventListener('click', () => openExportConfirm('txt'));
+    $('#btnCopyNote').addEventListener('click', () => openExportConfirm('copy'));
+    $('#btnPrintNote').addEventListener('click', () => openExportConfirm('print'));
     $('#btnCopyLinks').addEventListener('click', copyAllLinks);
     $('#btnOpenAllLinks').addEventListener('click', openAllLinks);
     $('#btnEditorPreview').addEventListener('click', toggleEditorPreview);
