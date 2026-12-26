@@ -509,6 +509,18 @@ def perms_validate_expr(prefix):
 
 NEW_STATUS_ACTIVE = "['pending_admin','pending_recipient','accepted']"
 
+# 재요청(re-invite): 소프트 삭제된 공유 레코드를 새 pending_* 요청으로 되살리는 전이다.
+# 새 라이프사이클이므로 이전 응답·권한변경 요청·강제공유 표식을 지울 수 있다.
+# (pending_admin 은 respondedAt 이 없어야 하고, 새 pending_admin 의 changeRequestedAt 은 now 여야 해서
+#  이전 값을 그대로 들고 갈 수 없다 — 예전에는 수락 뒤 해제된 공유를 재요청하면 respondedAt 불변
+#  검증에 걸려 PERMISSION_DENIED 였다.)
+REINVITE_RESET = (
+    "data.exists() === true && data.child('deleted').val() === true && newData.child('deleted').val() === false "
+    "&& (newData.child('status').val() === 'pending_admin' || newData.child('status').val() === 'pending_recipient') "
+    "&& !newData.child('respondedAt').exists() && !newData.child('pendingPerms').exists() && !newData.child('changeStatus').exists() "
+    "&& !newData.child('forcedRevoke').exists() && !newData.child('grantedBy').exists() && !newData.child('grantedAt').exists()"
+)
+
 share_validate = (
     "$noteId.matches(/" + ID_RE + "/) && $targetUid.matches(/" + ID_RE + "/) && newData.exists() "
     f"&& newData.hasChildren({js_arr(SHARE_REQUIRED)}) "
@@ -563,15 +575,18 @@ share_validate = (
     "&& (newData.child('status').val() !== 'admin_rejected' || data.child('status').val() === 'admin_rejected' || (newData.child('rejectedAt').val() === now && newData.child('rejectedBy').val() === auth.uid)) "
     # 새로 해제되면 revokedAt/deletedAt === now
     "&& (newData.child('status').val() !== 'revoked' || data.child('status').val() === 'revoked' || (newData.child('revokedAt').val() === now && newData.child('revokedBy').val() === auth.uid && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid)) "
-    # 새로 응답하면 respondedAt === now
-    "&& (newData.child('respondedAt').val() === data.child('respondedAt').val() || (newData.child('respondedAt').isNumber() && newData.child('respondedAt').val() === now)) "
+    # 새로 응답하면 respondedAt === now (재요청은 이전 respondedAt 을 지울 수 있다)
+    "&& (newData.child('respondedAt').val() === data.child('respondedAt').val() || (newData.child('respondedAt').isNumber() && newData.child('respondedAt').val() === now) || (" + REINVITE_RESET + ")) "
     # 강제 해제 플래그는 ADMIN 만
     "&& (newData.child('forcedRevoke').val() !== true || " + ADMIN + ") "
-    # 강제 공유(grantedBy/grantedAt)는 ADMIN 만 새로 설정 가능
-    "&& (newData.child('grantedBy').val() === data.child('grantedBy').val() || " + ADMIN + ") "
-    # 권한 변경 상태 전이: 유지 / owner→pending_admin / ADMIN 결정
-    "&& (newData.child('changeStatus').val() === data.child('changeStatus').val() || (newData.child('changeStatus').val() === 'pending_admin' && newData.child('changeRequestedBy').val() === auth.uid) || " + ADMIN + ") "
-    "&& (newData.child('changeStatus').val() !== 'pending_admin' || newData.child('changeRequestedBy').val() === auth.uid && newData.child('changeRequestedAt').val() === now) "
+    # 강제 공유(grantedBy/grantedAt)는 ADMIN 만 새로 설정 가능 (재요청은 이전 표식을 지울 수 있다)
+    "&& (newData.child('grantedBy').val() === data.child('grantedBy').val() || " + ADMIN + " || (" + REINVITE_RESET + ")) "
+    # 권한 변경 상태 전이: 유지 / owner→pending_admin / ADMIN 결정 / 재요청 리셋
+    "&& (newData.child('changeStatus').val() === data.child('changeStatus').val() || (newData.child('changeStatus').val() === 'pending_admin' && newData.child('changeRequestedBy').val() === auth.uid) || " + ADMIN + " || (" + REINVITE_RESET + ")) "
+    # pending_admin 요청을 '새로' 만들 때만 changeRequestedAt === now 를 요구한다.
+    # (이미 pending_admin 인 레코드를 유지하는 다른 전이 — 예: 소유자가 해제·수락 — 는
+    #  이전 요청 시각을 그대로 들고 간다. 예전에는 해제가 항상 PERMISSION_DENIED 였다.)
+    "&& (newData.child('changeStatus').val() !== 'pending_admin' || data.child('changeStatus').val() === 'pending_admin' || (newData.child('changeRequestedBy').val() === auth.uid && newData.child('changeRequestedAt').val() === now)) "
     "&& (newData.child('changeStatus').val() !== 'approved' && newData.child('changeStatus').val() !== 'rejected' ? true : (data.child('changeStatus').val() === newData.child('changeStatus').val() || (newData.child('changeDecidedBy').val() === auth.uid && newData.child('changeDecidedAt').val() === now))) "
     "&& (newData.child('autoApprovedChange').val() !== true || data.child('autoApprovedChange').val() === true || " + AUTO_SHARE_CHANGE_ON + ") "
     "))"
@@ -696,19 +711,26 @@ noteShares = {
 }
 
 # ── userShareInbox (받은 공유 인덱스, noteShares 미러) ───────────────────────
+# ⚠ 실제 RTDB 규칙에서 root 는 쓰기 "이전" 상태다. 초대는 noteShares + userShareInbox 를
+#   한 번의 원자적 멀티패스 업데이트로 쓰므로, userShareInbox/$uid/$noteId 의 .write/.validate
+#   안에서 root.child('noteShares') 를 읽으면 같은 업데이트의 noteShares 레코드가 아직 없어
+#   미러 검증이 항상 실패한다(= doInvite PERMISSION_DENIED).
+#   newData 는 업데이트가 반영된 결과이고 .parent() 로 위로 올라갈 수 있으므로
+#   newData.parent() × 3 (= 업데이트 후 루트) 아래의 noteShares 를 읽는다.
+INBOX_AFTER_ROOT = "newData.parent().parent().parent()"
 INBOX_FIELDS = ["noteId", "ownerUid", "ownerEmail", "status", "adminApproved", "forced", "perms", "invitedBy", "createdAt", "updatedAt", "deleted"]
 
 def _mirror(field):
     return (
-        f"root.child('noteShares').child($noteId).child($uid).child('{field}').val() === newData.child('{field}').val()"
+        f"{INBOX_AFTER_ROOT}.child('noteShares').child($noteId).child($uid).child('{field}').val() === newData.child('{field}').val()"
     )
 
 inbox_mirror = (
-    "root.child('noteShares').child($noteId).child($uid).exists() "
+    f"{INBOX_AFTER_ROOT}.child('noteShares').child($noteId).child($uid).exists() "
     "&& " + _mirror("status") + " && " + _mirror("deleted") + " && " + _mirror("forced") + " && " + _mirror("adminApproved")
     + " && " + _mirror("createdAt") + " && " + _mirror("updatedAt")
     + " && " + " && ".join(
-        f"root.child('noteShares').child($noteId).child($uid).child('perms').child('{f}').val() === newData.child('perms').child('{f}').val()"
+        f"{INBOX_AFTER_ROOT}.child('noteShares').child($noteId).child($uid).child('perms').child('{f}').val() === newData.child('perms').child('{f}').val()"
         for f in SHARE_PERMS_FIELDS
     )
 )
@@ -1645,6 +1667,8 @@ publicLinks = {
 }
 
 # ── userLimitReqIndex (본인 한도 상향 요청 목록 인덱스 — write-once) ──────────
+# ⚠ limitRequests 와 같은 멀티패스 업데이트로 쓰이므로 root(쓰기 이전) 가 아니라
+#   newData.parent() × 3 (업데이트 후 루트) 에서 limitRequests 를 확인한다.
 userLimitReqIndex = {
     ".read": ADMIN,
     ".write": False,
@@ -1655,7 +1679,7 @@ userLimitReqIndex = {
             ".read": "auth != null && (auth.uid === $uid || " + ADMIN + ")",
             ".write": (
                 "newData.exists() && data.exists() === false && auth != null && auth.uid === $uid && " + APPROVED + " "
-                "&& root.child('limitRequests').child($reqId).child('uid').val() === $uid"
+                "&& newData.parent().parent().parent().child('limitRequests').child($reqId).child('uid').val() === $uid"
             ),
             ".validate": "newData.isBoolean() && newData.val() === true",
         },

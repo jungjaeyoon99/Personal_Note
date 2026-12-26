@@ -324,7 +324,8 @@ setGroup('static');
   check('adminLogs actorRole bound to caller real role (no admin/subadmin spoof)', R.adminLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'admin' && newData.child('actorRole').val() === 'admin'") && R.adminLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && newData.child('actorRole').val() === 'subadmin'") && R.adminLogs.$logId['.validate'].includes("val() !== 'subadmin') && newData.child('actorRole').val() === 'user'"));
   check('accessLogs role bound to caller real role (no admin/subadmin spoof)', R.accessLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'admin' && newData.child('role').val() === 'admin'") && R.accessLogs.$logId['.validate'].includes("root.child('roles').child(auth.uid).val() === 'subadmin') && newData.child('role').val() === 'subadmin'") && R.accessLogs.$logId['.validate'].includes("val() !== 'subadmin') && newData.child('role').val() === 'user'"));
   check('emailIndex write binds key to lowercased email', R.emailIndex.$emailKey['.write'].includes('auth.token.email') && R.emailIndex.$emailKey['.validate'].includes('.replace('));
-  check('userShareInbox mirrors noteShares', R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')"));
+  check('userLimitReqIndex resolves limitRequests via post-update newData.parent()… (NOT root — root is pre-update)', R.userLimitReqIndex.$uid.$reqId['.write'].includes("newData.parent().parent().parent().child('limitRequests')") && !R.userLimitReqIndex.$uid.$reqId['.write'].includes("root.child('limitRequests')"));
+  check('userShareInbox mirrors noteShares via post-update newData.parent()… (NOT root — root is pre-update, so a same-update sibling write is invisible)', R.userShareInbox.$uid.$noteId['.validate'].includes("newData.parent().parent().parent().child('noteShares')") && R.userShareInbox.$uid.$noteId['.write'].includes("newData.parent().parent().parent().child('noteShares')") && !R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')") && !R.userShareInbox.$uid.$noteId['.write'].includes("root.child('noteShares')"));
   check('note validate non-admin ownerUid immutable (ADMIN-only transfer)', R.notes.$noteId['.validate'].includes('previousOwnerUid') && R.notes.$noteId['.validate'].includes("val() === now"));
   // 2026-12-26 — 휴지통 복구(삭제 상태 true→false)는 ADMIN 전용, 소프트 삭제(false→true)는 소유자·권한자 가능
   check('notes .validate trash restore (true→false) is ADMIN-only', R.notes.$noteId['.validate'].includes(": ((newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid) || (auth != null && root.child('roles').child(auth.uid).val() === 'admin' && newData.child('deleted').val() === false))") && !R.notes.$noteId['.validate'].includes("|| newData.child('deleted').val() === false)) "));
@@ -1389,6 +1390,93 @@ setGroup('unauth');
   check('adversarial: guest cannot write settings noticeBanner', !tryWrite(null, 'settings/noticeBanner', 'hack', Rg) && !tryWrite(null, 'settings/noticeBannerEnabled', true, Rg));
   check('adversarial: guest cannot write new admin-only log events even with edit link', ['admin.bulk_lock', 'admin.bulk_trash', 'admin.export_json', 'admin.reauth_fail'].every((ev, i) => !tryWrite(null, 'adminLogs/gadv' + i, mkLog({ event: ev, ts: NOW, actorUid: 'guest', actorEmail: 'guest@public-link', actorRole: 'guest' }), Redit)));
   check('adversarial: guest cannot write label/tag via view-only link', !tryWrite(null, 'notes/n-u1', editedNote(Rg.notes['n-u1'], 'guest', { label: 'rose', tag: 'x' }), Rg));
+}
+
+/* ════════════════════ MULTI-PATH UPDATES (real RTDB atomic semantics) ═════════════
+   실제 RTDB: 멀티패스 업데이트는 원자적 1회 쓰기다.
+     · 규칙의 root 는 쓰기 "이전" 상태 → 같은 업데이트의 형제 경로는 root 로 보이지 않는다.
+     · newData 는 업데이트 전체가 반영된 결과 → newData.parent()… 로 형제 경로를 본다.
+   doInvite(공유 요청)는 noteShares + userShareInbox 를 한 update() 로 쓴다.
+   root.child('noteShares') 로 미러를 검증하던 예전 규칙은 실제 배포에서 항상
+   PERMISSION_DENIED 였다 (로컬 엔진이 root 를 갱신된 상태로 잘못 넘겨 통과했음). */
+setGroup('multipath');
+{
+  function tryUpdate(actor, updates, root, now) {
+    const pre = root || buildRoot();
+    let post = clone(pre);
+    const paths = Object.keys(updates);
+    for (const p of paths) post = RE.setAtPath(post, p, updates[p] === undefined ? null : updates[p]);
+    let ok = true;
+    for (const p of paths) {
+      const v = updates[p] === undefined ? null : updates[p];
+      const res = ENGINE.checkWrite(p, v, { auth: actor ? authOf(actor) : null, root: pre, postRoot: post, now: now || NOW });
+      if (!res.allowed) ok = false;
+    }
+    return ok;
+  }
+  const P = mkPerms({ edit: true });
+  const mkInv = (over) => Object.assign({ targetUid: 'uid-other', status: 'pending_admin', adminApproved: false, forced: false, perms: P, invitedBy: 'uid-user', invitedByEmail: EMAILS['uid-user'], createdAt: NOW, updatedAt: NOW, deleted: false }, over || {});
+  const mkIn = (noteId, ownerUid, share) => ({ noteId, ownerUid, ownerEmail: EMAILS[ownerUid], status: share.status, adminApproved: share.adminApproved, forced: share.forced, perms: clone(share.perms), invitedBy: share.invitedBy, createdAt: share.createdAt, updatedAt: share.updatedAt, deleted: share.deleted });
+
+  // ── 공유 요청 (doInvite): noteShares + userShareInbox 원자적 2경로 쓰기 ──
+  const inv = mkInv();
+  check('multipath: owner invite pending_admin (noteShares + inbox) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': inv, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', inv) }, buildRoot()));
+  const invAuto = mkInv({ status: 'pending_recipient', adminApproved: true, approvedBy: 'uid-user', approvedByEmail: EMAILS['uid-user'], approvedAt: NOW });
+  check('multipath: autoApproveShare ON owner invite pending_recipient (noteShares + inbox) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': invAuto, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', invAuto) }, buildRoot((r) => { r.settings.autoApproveShare = true; })));
+  const RadminNote = buildRoot((r) => { r.notes['n-a1'] = mkNote({ ownerUid: 'uid-admin', ownerEmail: EMAILS['uid-admin'], title: '관리자 노트', createdBy: 'uid-admin', updatedBy: 'uid-admin', revNumber: 1 }); });
+  const admInv = mkInv({ invitedBy: 'uid-admin', invitedByEmail: EMAILS['uid-admin'] });
+  check('multipath: admin invites on own note (noteShares + inbox) ALLOWED', tryUpdate('uid-admin', { 'noteShares/n-a1/uid-other': admInv, 'userShareInbox/uid-other/n-a1': mkIn('n-a1', 'uid-admin', admInv) }, RadminNote));
+  const admInv2 = mkInv({ targetUid: 'uid-mate', invitedBy: 'uid-admin', invitedByEmail: EMAILS['uid-admin'] });
+  check("multipath: admin invites on another user's note (noteShares + inbox) ALLOWED", tryUpdate('uid-admin', { 'noteShares/n-u1/uid-mate': admInv2, 'userShareInbox/uid-mate/n-u1': mkIn('n-u1', 'uid-user', admInv2) }, buildRoot()));
+  const admInv3 = mkInv({ targetUid: 'uid-other', invitedBy: 'uid-admin', invitedByEmail: EMAILS['uid-admin'] });
+  check("multipath: admin invites on another user's note targeting uid-other (noteShares + inbox) ALLOWED", tryUpdate('uid-admin', { 'noteShares/n-u1/uid-other': admInv3, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', admInv3) }, buildRoot()));
+  // 받은함만 단독 쓰기 / 미러 불일치는 계속 거부 (규칙 강도 유지)
+  check('multipath harsh: inbox alone without noteShares in the same update DENIED', !tryWrite('uid-user', 'userShareInbox/uid-other/n-u1', mkIn('n-u1', 'uid-user', inv), buildRoot()));
+  check('multipath harsh: inbox status mismatch vs noteShares DENIED', !tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': inv, 'userShareInbox/uid-other/n-u1': Object.assign({}, mkIn('n-u1', 'uid-user', inv), { status: 'pending_recipient' }) }, buildRoot()));
+  check('multipath harsh: inbox perms mismatch vs noteShares DENIED', !tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': inv, 'userShareInbox/uid-other/n-u1': Object.assign({}, mkIn('n-u1', 'uid-user', inv), { perms: mkPerms({ edit: true, delete: true }) }) }, buildRoot()));
+  check('multipath harsh: non-owner cannot invite (noteShares + inbox) DENIED', !tryUpdate('uid-mate', { 'noteShares/n-u1/uid-other': mkInv({ invitedBy: 'uid-mate', invitedByEmail: EMAILS['uid-mate'] }), 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', inv) }, buildRoot()));
+
+  // ── 관리자 승인/거절 · 상대 수락/거절 · 소유자 해제 · 재요청 ──
+  const Rpend = withShare('uid-other', inv);
+  const approved = Object.assign({}, inv, { status: 'pending_recipient', adminApproved: true, approvedBy: 'uid-admin', approvedByEmail: EMAILS['uid-admin'], approvedAt: NOW, updatedAt: NOW });
+  check('multipath: admin approves pending_admin → pending_recipient (noteShares + inbox) ALLOWED', tryUpdate('uid-admin', { 'noteShares/n-u1/uid-other': approved, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', approved) }, Rpend));
+  const rejected = Object.assign({}, inv, { status: 'admin_rejected', deleted: true, deletedAt: NOW, deletedBy: 'uid-admin', rejectedBy: 'uid-admin', rejectedByEmail: EMAILS['uid-admin'], rejectedAt: NOW, updatedAt: NOW });
+  check('multipath: admin rejects pending_admin → admin_rejected (noteShares + inbox) ALLOWED', tryUpdate('uid-admin', { 'noteShares/n-u1/uid-other': rejected, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', rejected) }, Rpend));
+  const Rpr = withShare('uid-other', approved);
+  const accepted = Object.assign({}, approved, { status: 'accepted', respondedAt: NOW, updatedAt: NOW });
+  check('multipath: recipient accepts pending_recipient → accepted (noteShares + inbox) ALLOWED', tryUpdate('uid-other', { 'noteShares/n-u1/uid-other': accepted, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', accepted) }, Rpr));
+  const declined = Object.assign({}, approved, { status: 'declined', deleted: true, deletedAt: NOW, deletedBy: 'uid-other', respondedAt: NOW, updatedAt: NOW });
+  check('multipath: recipient declines pending_recipient → declined (noteShares + inbox) ALLOWED', tryUpdate('uid-other', { 'noteShares/n-u1/uid-other': declined, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', declined) }, Rpr));
+  const Racc = withShare('uid-other', accepted);
+  const revoked = Object.assign({}, accepted, { status: 'revoked', deleted: true, deletedAt: NOW, deletedBy: 'uid-user', revokedBy: 'uid-user', revokedByEmail: EMAILS['uid-user'], revokedAt: NOW, updatedAt: NOW });
+  check('multipath: owner revokes accepted share → revoked (noteShares + inbox) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': revoked, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', revoked) }, Racc));
+  const Rrev = withShare('uid-other', revoked);
+  const reinv = mkInv({ createdAt: revoked.createdAt, updatedAt: NOW });
+  check('multipath: re-invite after revoke (createdAt kept from prev) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': reinv, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinv) }, Rrev));
+  check('multipath harsh: re-invite with createdAt reset to now DENIED (createdAt immutable)', !tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': mkInv({ createdAt: NOW + 5 }), 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', mkInv({ createdAt: NOW + 5 })) }, Rrev));
+  check('multipath harsh: non-owner re-invite after revoke DENIED', !tryUpdate('uid-mate', { 'noteShares/n-u1/uid-other': Object.assign({}, reinv, { invitedBy: 'uid-mate', invitedByEmail: EMAILS['uid-mate'] }), 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinv) }, Rrev));
+  check('multipath harsh: owner re-invite directly as accepted (admin bypass) DENIED', !tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': Object.assign({}, reinv, { status: 'accepted', adminApproved: true, approvedBy: 'uid-user', approvedByEmail: EMAILS['uid-user'], approvedAt: NOW, respondedAt: NOW }), 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinv) }, Rrev));
+  check('multipath harsh: recipient cannot revive a declined share by rewriting as pending_recipient DENIED', (() => { const revived = Object.assign({}, declined, { status: 'pending_recipient', deleted: false, updatedAt: NOW }); delete revived.deletedAt; delete revived.deletedBy; return !tryUpdate('uid-other', { 'noteShares/n-u1/uid-other': revived, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', revived) }, withShare('uid-other', declined)); })());
+  // pending 권한 변경 요청이 있는 공유를 소유자가 해제 → 재요청 (예전에는 changeRequestedAt===now 강제로 DENIED)
+  const withChange = Object.assign({}, accepted, { pendingPerms: mkPerms({ edit: true, realtime: true }), changeStatus: 'pending_admin', changeRequestedBy: 'uid-user', changeRequestedAt: T0 + 30 });
+  const RchangeRev = withShare('uid-other', withChange);
+  const revWithChange = Object.assign({}, withChange, { status: 'revoked', deleted: true, deletedAt: NOW, deletedBy: 'uid-user', revokedBy: 'uid-user', revokedByEmail: EMAILS['uid-user'], revokedAt: NOW, updatedAt: NOW });
+  check('multipath: owner revokes accepted share that has a pending perm-change request ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': revWithChange, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', revWithChange) }, RchangeRev));
+  const reinv2 = mkInv({ createdAt: withChange.createdAt, updatedAt: NOW });
+  check('multipath: re-invite after revoking a share with pending perm-change request (changeStatus reset) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': reinv2, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinv2) }, withShare('uid-other', revWithChange)));
+  const reinvDecl = mkInv({ createdAt: declined.createdAt, updatedAt: NOW });
+  check('multipath: re-invite after recipient declined (respondedAt cleared) ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': reinvDecl, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinvDecl) }, withShare('uid-other', declined)));
+  const reinvRej = mkInv({ createdAt: rejected.createdAt, updatedAt: NOW });
+  check('multipath: re-invite after admin_rejected ALLOWED', tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': reinvRej, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', reinvRej) }, withShare('uid-other', rejected)));
+  check('multipath harsh: NEW pending_admin perm-change request with stale changeRequestedAt DENIED', !tryUpdate('uid-user', { 'noteShares/n-u1/uid-other': withChange, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', accepted) }, Racc));
+  const forced = Object.assign({}, inv, { targetUid: 'uid-other', status: 'accepted', adminApproved: true, forced: true, invitedBy: 'uid-admin', invitedByEmail: EMAILS['uid-admin'], approvedBy: 'uid-admin', approvedByEmail: EMAILS['uid-admin'], approvedAt: NOW, grantedBy: 'uid-admin', grantedByEmail: EMAILS['uid-admin'], grantedAt: NOW, updatedAt: NOW });
+  check('multipath: admin force-share (accepted + forced, noteShares + inbox) ALLOWED', tryUpdate('uid-admin', { 'noteShares/n-u1/uid-other': forced, 'userShareInbox/uid-other/n-u1': mkIn('n-u1', 'uid-user', forced) }, buildRoot()));
+
+  // ── 노트 한도 상향 요청: limitRequests + userLimitReqIndex + adminLogs 원자적 3경로 쓰기 ──
+  const lr = mkLimitReq({ createdAt: NOW, updatedAt: NOW });
+  const lk = { event: 'limit.request', actorUid: 'uid-user', actorEmail: EMAILS['uid-user'], actorRole: 'user', ts: NOW, detail: '노트 한도 상향 요청: 10 → 20', deleted: false };
+  check('multipath: user limit request (limitRequests + userLimitReqIndex + adminLogs) ALLOWED', tryUpdate('uid-user', { 'limitRequests/lr1': lr, 'userLimitReqIndex/uid-user/lr1': true, 'adminLogs/lk1': lk }, buildRoot()));
+  check('multipath harsh: userLimitReqIndex alone (no limitRequest in same update) DENIED', !tryWrite('uid-user', 'userLimitReqIndex/uid-user/lr1', true, buildRoot()));
 }
 
 /* ════════════════════════════ SUMMARY ══════════════════════════════════════ */

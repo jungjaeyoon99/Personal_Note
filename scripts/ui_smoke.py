@@ -1328,6 +1328,40 @@ def main():
             C.check("revoked collaborator SDK read note → PERMISSION_DENIED", sdk_read(po, "notes/n-user1") == "PERMISSION_DENIED")
             clear_denied(po)
             no_denied(pu, "share revoke")
+
+            # ── 재요청 (re-invite): 해제된 공유를 공유 모달의 '재요청' 버튼으로 다시 요청 ──
+            #    (해제 전 수락했던 respondedAt 이 남아 있어 예전 규칙에서는 respondedAt 불변 검증에 걸려 PERMISSION_DENIED)
+            revoked_rec = mock_get(pu, "noteShares/n-user1/uid-other")
+            pu.wait_for_selector('#noteModal [data-share-reinvite="uid-other"]')
+            pu.click('[data-share-reinvite="uid-other"]')
+            try:
+                pu.wait_for_function("window.__mockGet('noteShares/n-user1/uid-other').status === 'pending_admin' && window.__mockGet('noteShares/n-user1/uid-other').deleted === false", timeout=5000)
+            except Exception:
+                print("DBG reinvite denied:", denied(pu), toast_texts(pu), str(mock_get(pu, "noteShares/n-user1/uid-other"))[:400])
+                raise
+            reinv = mock_get(pu, "noteShares/n-user1/uid-other")
+            C.check("owner re-invite after revoke → pending_admin, deleted:false, createdAt kept, respondedAt cleared", reinv["status"] == "pending_admin" and reinv["deleted"] is False and reinv["adminApproved"] is False and reinv["createdAt"] == revoked_rec["createdAt"] and "respondedAt" not in reinv and reinv["invitedBy"] == "uid-user")
+            C.check("re-invite restores inbox mirror to pending_admin", (mock_get(pu, "userShareInbox/uid-other/n-user1") or {}).get("status") == "pending_admin")
+            C.check("re-invite shows success toast and no PERMISSION_DENIED toast", any("공유 요청을 보냈어요" in t for t in toast_texts(pu)) and not any("PERMISSION_DENIED" in t or "보내지 못했어요" in t for t in toast_texts(pu)), str(toast_texts(pu)))
+            no_denied(pu, "share re-invite")
+
+            # ── autoApproveShare ON: 공유 모달 요청이 관리자 승인 없이 pending_recipient 로 ──
+            mock_update(pa, "settings/autoApproveShare", True)
+            pu.wait_for_function("document.getElementById('shareApprovalNote').textContent.includes('자동 승인')")
+            pu.fill("#shareEmail", "sub@note.test")
+            pu.click("#btnShareInvite")
+            try:
+                pu.wait_for_function("!!window.__mockGet('noteShares/n-user1/uid-sub')", timeout=5000)
+            except Exception:
+                print("DBG auto invite denied:", denied(pu), toast_texts(pu))
+                raise
+            subsh = mock_get(pu, "noteShares/n-user1/uid-sub")
+            C.check("autoApproveShare ON: 공유 모달 invite → pending_recipient + adminApproved:true + approvedBy/At", subsh["status"] == "pending_recipient" and subsh["adminApproved"] is True and subsh["approvedBy"] == "uid-user" and subsh["approvedAt"] > 0 and subsh["invitedBy"] == "uid-user")
+            C.check("auto-approve invite inbox mirror pending_recipient", (mock_get(pu, "userShareInbox/uid-sub/n-user1") or {}).get("status") == "pending_recipient")
+            no_denied(pu, "auto-approve invite")
+            mock_update(pa, "settings/autoApproveShare", False)
+            pu.wait_for_function("document.getElementById('shareApprovalNote').textContent.includes('관리자 승인 후')")
+
             # 해제 후에도 공유 모달이 열려 있다 → 닫고 다음 흐름 진행
             pu.click("#btnShareClose")
             pu.wait_for_function("!document.getElementById('noteModal')")
@@ -2246,7 +2280,7 @@ def main():
             pu.wait_for_selector("#noteViewer:not([hidden])")
             C.check("viewer shows pinned badge + 고정 해제 button", pu.locator("#viewerPinnedBadge").is_visible() and pu.locator("#btnPinNote").inner_text() == "📌 고정 해제")
             pu.click("#btnPinNote")
-            pu.wait_for_function("(() => { const r = window.__mockGet('userNotes/uid-user/n-user1'); return r && r.pinned === false; })()")
+            pu.wait_for_function("(() => { const r = window.__mockGet('userNotes/uid-user/n-user1'); return r && r.pinned === false && document.getElementById('viewerPinnedBadge').hidden && document.getElementById('btnPinNote').textContent === '📌 고정'; })()")
             C.check("viewer pin toggle unpins (pinned=false)", pu.locator("#viewerPinnedBadge").is_hidden() and pu.locator("#btnPinNote").inner_text() == "📌 고정")
             pu.click("#btnPinNote")
             pu.wait_for_function("(() => { const r = window.__mockGet('userNotes/uid-user/n-user1'); return r && r.pinned === true; })()")
@@ -2654,6 +2688,26 @@ def main():
             p_aw.click("#btnSaveNote")
             p_aw.wait_for_selector("#noteViewer:not([hidden])")
             adm_note_id = p_aw.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            # ── 회귀(실신고 증상): 관리자가 워크스페이스(/)의 '공유' 모달에서 공유 요청 → PERMISSION_DENIED ──
+            #    doInvite 는 noteShares + userShareInbox 를 한 번의 멀티패스 update 로 쓴다. 실제 RTDB 는
+            #    root 가 쓰기 이전 상태라, inbox 미러를 root.child('noteShares') 로 검증하던 규칙은 항상 거부됐다.
+            p_aw.click("#btnShareMenu")
+            p_aw.wait_for_selector("#noteModal #shareInviteForm")
+            p_aw.fill("#shareEmail", "mate@note.test")
+            p_aw.check("#permEdit")
+            p_aw.click("#btnShareInvite")
+            try:
+                p_aw.wait_for_function("(id) => !!(window.__mockGet('noteShares/' + id + '/uid-mate'))", arg=adm_note_id, timeout=5000)
+            except Exception:
+                print("DBG admin invite denied:", denied(p_aw), toast_texts(p_aw))
+                raise
+            adm_inv = mock_get(p_aw, "noteShares/" + adm_note_id + "/uid-mate")
+            adm_inv_inbox = mock_get(p_aw, "userShareInbox/uid-mate/" + adm_note_id) or {}
+            C.check("admin (own note · 공유 modal) 공유 요청 → pending_admin, adminApproved:false, invitedBy admin + inbox mirror (0 PERMISSION_DENIED)", adm_inv.get("status") == "pending_admin" and adm_inv.get("adminApproved") is False and adm_inv.get("invitedBy") == "uid-admin" and adm_inv.get("invitedByEmail") == "admin@note.test" and adm_inv_inbox.get("status") == "pending_admin" and adm_inv_inbox.get("updatedAt") == adm_inv.get("updatedAt"), str(adm_inv)[:200])
+            C.check("admin 공유 요청 success toast shown, no error toast", any("공유 요청을 보냈어요" in t for t in toast_texts(p_aw)) and not any("PERMISSION_DENIED" in t or "보내지 못했어요" in t for t in toast_texts(p_aw)), str(toast_texts(p_aw)))
+            no_denied(p_aw, "admin share invite via 공유 modal")
+            p_aw.click("#btnShareClose")
+            p_aw.wait_for_function("!document.getElementById('noteModal')")
             p_aw.click("#btnShareMenu")
             p_aw.wait_for_selector("#noteModal #btnExportMd")
             with p_aw.expect_download() as di:

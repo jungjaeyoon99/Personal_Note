@@ -314,15 +314,45 @@
       return fnCache[expr];
     }
 
-    /* ── RuleDataSnapshot 모사 ── */
-    function snap(value) {
-      const v = (value === undefined) ? null : value;
+    /* ── RuleDataSnapshot 모사 ─────────────────────────────────────────────
+       실제 RTDB 의미론 (2026-12-26 수정):
+         · root    — 시도된 작업 "이전" 상태의 루트.
+                     .write/.validate 에서도 before 상태다. (공식 문서: "root — ... as it
+                     exists before the attempted operation") → 같은 멀티패스 업데이트의
+                     형제 경로 새 값은 root 로 보이지 않는다.
+         · data    — 규칙 노드 위치의 작업 이전 데이터.
+         · newData — 작업이 허용될 경우의 데이터(기존 + 새 데이터 병합).
+                     멀티패스 업데이트에서는 같은 업데이트의 다른 경로 변경도 포함한다.
+         · parent() — 부모 위치의 스냅샷. 루트에서 parent() 는 실패(표현식 오류 → 거부).
+                     같은 업데이트의 형제 경로를 보려면 newData.parent()... 를 써야 한다
+                     ("newRoot" 는 없다 — Bolt 도 newData.parent() 로 컴파일한다).
+       예전 엔진은 멀티패스 업데이트의 두 번째 경로를 이미 바뀐 root 로 평가해, 실제
+       RTDB 에서는 PERMISSION_DENIED 가 되는 `root.child('noteShares')...` 미러 검증을
+       통과시키는 거짓 통과를 냈다. */
+    function segsOf(path) {
+      return normalizePath(path).split('/').filter(Boolean);
+    }
+    function dataAtSegs(tree, segs) {
+      let cur = tree;
+      for (let i = 0; i < segs.length; i++) {
+        if (cur === null || cur === undefined || typeof cur !== 'object') return null;
+        const next = cur[segs[i]];
+        if (next === undefined) return null;
+        cur = next;
+      }
+      return (cur === undefined) ? null : cur;
+    }
+    function makeSnap(tree, segs) {
+      const v = dataAtSegs(tree, segs);
       return {
         val() { return v; },
         exists() { return v !== null && v !== undefined; },
-        child(p) { return snap(v !== null && typeof v === 'object' ? (v[p] === undefined ? null : v[p]) : null); },
-        parent() { return snap(null); },
-        hasChild(k) { return !!(v !== null && typeof v === 'object' && v[k] !== undefined && v[k] !== null); },
+        child(p) { return makeSnap(tree, segs.concat(segsOf(p))); },
+        parent() {
+          if (!segs.length) throw new Error('RTDB rules: parent() of the root fails');
+          return makeSnap(tree, segs.slice(0, -1));
+        },
+        hasChild(k) { const s = dataAtSegs(tree, segs.concat(segsOf(k))); return s !== null && s !== undefined; },
         hasChildren(keys) {
           if (v === null || typeof v !== 'object') return false;
           if (!Array.isArray(keys)) return Object.keys(v).length > 0;
@@ -338,6 +368,16 @@
         contains(s) { return typeof v === 'string' && v.includes(s); },
       };
     }
+    /* 규칙 노드 위치(pathSegs)의 data/newData 스냅샷 + before-root 스냅샷으로 평가 컨텍스트 구성 */
+    function evalCtx(auth, preTree, postTree, pathSegs, now, vars) {
+      return Object.assign({}, vars || {}, {
+        auth: auth === undefined ? null : auth,
+        root: makeSnap(preTree, []),
+        data: makeSnap(preTree, pathSegs),
+        newData: makeSnap(postTree, pathSegs),
+        now: now === undefined ? Date.now() : now,
+      });
+    }
 
     function evalExpr(expr, ctx) {
       if (expr === true) return true;
@@ -348,9 +388,9 @@
       WILDCARDS.forEach(function (w) { vars[w] = ctx[w]; });
       const args = [
         ctx.auth === undefined ? null : ctx.auth,
-        snap(ctx.root === undefined ? {} : ctx.root),
-        snap(ctx.data === undefined ? null : ctx.data),
-        snap(ctx.newData === undefined ? null : ctx.newData),
+        ctx.root || makeSnap(null, []),
+        ctx.data || makeSnap(null, []),
+        ctx.newData || makeSnap(null, []),
         ctx.now === undefined ? Date.now() : ctx.now,
       ];
       for (let i = 0; i < WILDCARDS.length; i++) args.push(vars[WILDCARDS[i]]);
@@ -381,18 +421,26 @@
       return nodes;
     }
 
-    /* ── .read: 조상/자기 중 하나라도 허용하면 읽기 가능 ── */
+    /* ── .read: 조상/자기 중 하나라도 허용하면 읽기 가능 (읽기는 before 상태만 존재) ── */
     function canRead(path, ctx) {
       const p = normalizePath(path);
       const nodes = resolveRulePath(p);
       const rootData = ctx.root || {};
+      const rootSnap = makeSnap(rootData, []);
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         const rv = n.node['.read'];
         if (rv === undefined) continue;
         if (rv === true) return true;
         if (typeof rv === 'string') {
-          const c = Object.assign({}, ctx, n.vars, { data: dataAt(rootData, n.prefix), newData: dataAt(rootData, n.prefix) });
+          const nodeSegs = segsOf(n.prefix);
+          const c = Object.assign({}, n.vars, {
+            auth: ctx.auth === undefined ? null : ctx.auth,
+            root: rootSnap,
+            data: makeSnap(rootData, nodeSegs),
+            newData: makeSnap(rootData, nodeSegs), // .read 에서는 newData 미제공 (같은 before 스냅샷)
+            now: ctx.now === undefined ? Date.now() : ctx.now,
+          });
           if (evalExpr(rv, c)) return true;
         }
       }
@@ -400,16 +448,17 @@
     }
 
     /* ── .validate 트리: 노드 자신 + 쓰여진 하위 트리 전체 ── */
-    function validateTree(ruleNode, dataVal, newDataVal, ctx) {
+    function validateTree(ruleNode, preTree, postTree, segs, ctx, vars) {
       if (!ruleNode || typeof ruleNode !== 'object') return true;
-      if (newDataVal === null || newDataVal === undefined) return true; // 삭제된 노드에는 .validate 미적용
+      const newVal = dataAtSegs(postTree, segs);
+      if (newVal === null || newVal === undefined) return true; // 삭제된 노드에는 .validate 미적용
       if (ruleNode['.validate'] !== undefined) {
         const v = ruleNode['.validate'];
-        const ok = typeof v === 'boolean' ? v : evalExpr(v, Object.assign({}, ctx, { data: dataVal, newData: newDataVal }));
+        const ok = typeof v === 'boolean' ? v : evalExpr(v, evalCtx(ctx.auth, preTree, postTree, segs, ctx.now, vars));
         if (!ok) return false;
       }
-      if (newDataVal !== null && typeof newDataVal === 'object' && !Array.isArray(newDataVal)) {
-        const keys = Object.keys(newDataVal);
+      if (newVal !== null && typeof newVal === 'object' && !Array.isArray(newVal)) {
+        const keys = Object.keys(newVal);
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           let child = ruleNode[k];
@@ -419,20 +468,22 @@
             child = wildKey ? ruleNode[wildKey] : null;
           }
           if (!child || typeof child !== 'object') continue; // 규칙 없는 필드 (보통 부모 $other 가 차단)
-          const dv = (dataVal !== null && typeof dataVal === 'object' && dataVal[k] !== undefined) ? dataVal[k] : null;
-          const childCtx = wildKey ? Object.assign({}, ctx, { [wildKey]: k }) : ctx;
-          if (!validateTree(child, dv, newDataVal[k], childCtx)) return false;
+          const childVars = wildKey ? Object.assign({}, vars, { [wildKey]: k }) : vars;
+          if (!validateTree(child, preTree, postTree, segs.concat(k), ctx, childVars)) return false;
         }
       }
       return true;
     }
 
-    /* ── 쓰기 평가: value 는 TIMESTAMP 치환 완료 값, null 이면 삭제 ── */
+    /* ── 쓰기 평가: value 는 TIMESTAMP 치환 완료 값, null 이면 삭제 ──
+       ctx.postRoot 가 있으면 멀티패스 업데이트: 모든 경로가 같은 before-root 와
+       같은 after-트리(postRoot)로 평가된다 (실제 RTDB 의 원자적 멀티패스 업데이트). */
     function checkWrite(path, value, ctx) {
       const p = normalizePath(path);
-      const rootObj = ctx.root || {};
+      const segs = segsOf(p);
+      const preRoot = ctx.root || {};
+      const postRoot = (ctx.postRoot !== undefined && ctx.postRoot !== null) ? ctx.postRoot : setAtPath(preRoot, p, value);
       const now = ctx.now;
-      const rootAfter = setAtPath(rootObj, p, value);
       const nodes = resolveRulePath(p);
 
       /* 1) .write 허가: 조상/자기 중 하나라도 true (병합된 newData 로 평가) */
@@ -443,7 +494,7 @@
         if (wv === undefined) continue;
         if (wv === true) { granted = true; continue; }
         if (typeof wv === 'string') {
-          const c = Object.assign({}, ctx, n.vars, { data: dataAt(rootObj, n.prefix), newData: dataAt(rootAfter, n.prefix) });
+          const c = evalCtx(ctx.auth, preRoot, postRoot, segsOf(n.prefix), now, n.vars);
           if (evalExpr(wv, c)) granted = true;
         }
       }
@@ -456,19 +507,17 @@
       for (let i = 0; i < nodes.length - 1; i++) {
         const n = nodes[i];
         if (n.node['.validate'] === undefined) continue;
-        const aNew = dataAt(rootAfter, n.prefix);
+        const nSegs = segsOf(n.prefix);
+        const aNew = dataAtSegs(postRoot, nSegs);
         if (aNew === null || aNew === undefined) continue;
-        const aData = dataAt(rootObj, n.prefix);
-        const c = Object.assign({}, ctx, n.vars, { data: aData, newData: aNew });
         const v = n.node['.validate'];
-        const ok = typeof v === 'boolean' ? v : evalExpr(v, c);
+        const ok = typeof v === 'boolean' ? v : evalExpr(v, evalCtx(ctx.auth, preRoot, postRoot, nSegs, now, n.vars));
         if (!ok) return { allowed: false, code: 'VALIDATE_ANCESTOR', path: n.prefix || '/' };
       }
 
       /* 3) 쓰여진 노드 + 하위 트리 .validate */
       if (value !== null && value !== undefined) {
-        const leafCtx = Object.assign({}, ctx, leaf.vars);
-        if (!validateTree(leaf.node, dataAt(rootObj, p), value, leafCtx)) {
+        if (!validateTree(leaf.node, preRoot, postRoot, segs, ctx, leaf.vars)) {
           return { allowed: false, code: 'VALIDATE', path: p };
         }
       }

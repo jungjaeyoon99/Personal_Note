@@ -264,44 +264,20 @@
           const p = normPath((path ? path + '/' : '') + k);
           return [p, resolveTs(obj[k], now)];
         });
-        // 멀티패스 업데이트: 모든 경로가 허용돼야 전체 적용 (하나라도 거부되면 아무것도 쓰지 않음)
-        // 실제 Firebase 처럼, 여러 경로가 하나의 노드(공통 조상) 안에 모이면 그 조상 노드에 대한
-        // 병합 쓰기 1회로 평가한다(조상 .validate 의 newData 가 업데이트 전체를 반영).
-        let common = entries.length ? entries[0][0].split('/') : [];
-        for (const [p] of entries) {
-          const segs = p.split('/');
-          let i = 0;
-          while (i < common.length && i < segs.length && common[i] === segs[i]) i++;
-          common = common.slice(0, i);
-        }
-        const commonPath = common.join('/');
-        if (commonPath) {
-          let temp = deepClone(DB);
-          for (const [p, rawVal] of entries) applySet(temp, p, rawVal === undefined ? null : rawVal);
-          let cur = temp;
-          for (const s of commonPath.split('/')) { cur = (cur == null || typeof cur !== 'object') ? undefined : cur[s]; }
-          const mergedVal = cur === undefined ? null : deepClone(cur);
-          window.__mockRuleChecks++;
-          const res = ENGINE.checkWrite(commonPath, mergedVal === undefined ? null : mergedVal, { auth: authCtx(), root: DB, now: now });
-          if (!res.allowed) {
-            recordDenied('write', commonPath, res.code, res.detail || res.path || '');
-            return Promise.reject(permissionError('write', commonPath, res.code));
-          }
-          DB = temp;
-          persistDb();
-          recordOp('set', commonPath, mergedVal);
-          setTimeout(() => notify(path), 0);
-          return Promise.resolve();
-        }
-        let temp = deepClone(DB);
+        // 멀티패스 업데이트 = 실제 RTDB 처럼 원자적 1회 쓰기.
+        //  · 모든 경로가 같은 before-root(DB) 와 같은 after-트리(postRoot)로 평가된다.
+        //  · 규칙의 root 는 before 상태이므로, 같은 업데이트의 형제 경로 새 값은
+        //    root.child(...) 로 보이지 않고 newData.parent()... 로만 보인다.
+        //  · 하나라도 거부되면 아무것도 쓰지 않는다.
+        const temp = deepClone(DB);
+        for (const [p, rawVal] of entries) applySet(temp, p, rawVal === undefined ? null : rawVal);
         for (const [p, rawVal] of entries) {
           window.__mockRuleChecks++;
-          const res = ENGINE.checkWrite(p, rawVal === undefined ? null : rawVal, { auth: authCtx(), root: temp, now: now });
+          const res = ENGINE.checkWrite(p, rawVal === undefined ? null : rawVal, { auth: authCtx(), root: DB, postRoot: temp, now: now });
           if (!res.allowed) {
             recordDenied('write', p, res.code, res.detail || res.path || '');
             return Promise.reject(permissionError('write', p, res.code));
           }
-          applySet(temp, p, rawVal === undefined ? null : rawVal);
         }
         DB = temp;
         persistDb();
@@ -473,13 +449,13 @@
         results.push(true);
       } else {
         const entries = Object.keys(op.value || {}).map((k) => [normPath((op.path ? op.path + '/' : '') + k), resolveTs(op.value[k], now)]);
-        let temp = deepClone(DB);
+        const temp = deepClone(DB);
+        for (const [p, rawVal] of entries) applySet(temp, p, rawVal === undefined ? null : rawVal);
         let ok = true;
         for (const [p, rawVal] of entries) {
           window.__mockRuleChecks++;
-          const res = ENGINE.checkWrite(p, rawVal === undefined ? null : rawVal, { auth: op.auth, root: temp, now: now });
+          const res = ENGINE.checkWrite(p, rawVal === undefined ? null : rawVal, { auth: op.auth, root: DB, postRoot: temp, now: now });
           if (!res.allowed) { recordDenied('write', p, res.code, res.detail || res.path || ''); ok = false; break; }
-          applySet(temp, p, rawVal === undefined ? null : rawVal);
         }
         if (!ok) { results.push(false); continue; }
         DB = temp;
