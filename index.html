@@ -150,6 +150,7 @@
               <option value="title">제목순</option>
             </select>
           </div>
+          <div class="trash-admin-notice" id="trashAdminNotice" hidden>🔒 휴지통의 노트는 관리자만 복구할 수 있어요.</div>
           <div class="bulk-mini-bar" id="trashBulkBar" hidden>
             <label class="check"><input type="checkbox" id="trashSelectAll"> 전체 선택</label>
             <span class="muted-note" id="trashSelCount" style="margin:0">0개 선택</span>
@@ -201,6 +202,7 @@
               </div>
               <div id="viewerLinks" class="viewer-links"></div>
             </div>
+            <div class="print-watermark" id="viewerPrintWatermark" aria-hidden="true">© 2026 Jeong Jae Yun</div>
             <div class="viewer-actions" id="viewerActions">
               <button class="btn-glass-primary" id="btnEditNote">편집</button>
               <button class="btn-glass" id="btnRealtimeStart">실시간 편집 시작</button>

@@ -25,6 +25,12 @@
 
   function userRef(p) { return db.ref(p); }
   function isAdmin() { return S.role === 'admin'; }
+  /* ── 내보내기 워터마크 — 비관리자 산출물(.md/.txt/클립보드/인쇄) 맨 아래에만 · 저장 데이터는 건드리지 않음 ── */
+  const EXPORT_WATERMARK = '© 2026 Jeong Jae Yun';
+  function withExportWatermark(text) {
+    if (isAdmin()) return text;
+    return String(text == null ? '' : text).replace(/\s+$/, '') + '\n\n---\n' + EXPORT_WATERMARK + '\n';
+  }
   function isMaint() { return S.settings && S.settings.maintenanceMode === true; }
   function curNote() { return S.currentNoteId ? S.notes[S.currentNoteId] : null; }
 
@@ -624,7 +630,7 @@
     const list = $('#noteList');
     const empty = $('#noteListEmpty');
     if (!ids.length) { list.innerHTML = ''; empty.hidden = false; const p = empty.querySelector('p'); const h = empty.querySelector('h3');
-      if (S.tab === 'trash') { h.textContent = '휴지통이 비어 있어요'; p.textContent = '삭제한 노트는 여기에서 복구할 수 있어요.'; }
+      if (S.tab === 'trash') { h.textContent = '휴지통이 비어 있어요'; p.textContent = isAdmin() ? '삭제한 노트는 여기에서 복구할 수 있어요.' : '삭제한 노트는 여기에서 확인할 수 있어요. 복구는 관리자만 할 수 있어요.'; }
       else if (S.tab === 'shared') { h.textContent = '공유받은 노트가 없어요'; p.textContent = '관리자 승인과 상대 수락을 마친 노트가 여기에 표시돼요.'; }
       else if (q) { h.textContent = '검색 결과가 없어요'; p.textContent = '다른 검색어를 입력해 보세요.'; }
       else { h.textContent = '아직 노트가 없어요'; p.textContent = '‘＋ 새 노트’로 첫 노트를 만들어 보세요.'; }
@@ -638,7 +644,7 @@
       const isShared = n.ownerUid !== S.uid;
       const d = S.drafts[id];
       const pinned = isPinned(id);
-      const trashChk = S.tab === 'trash' ? '<input type="checkbox" class="trash-chk" data-trash-chk="' + esc(id) + '"' + (S.trashSel[id] ? ' checked' : '') + ' aria-label="복구 선택">' : '';
+      const trashChk = (S.tab === 'trash' && isAdmin()) ? '<input type="checkbox" class="trash-chk" data-trash-chk="' + esc(id) + '"' + (S.trashSel[id] ? ' checked' : '') + ' aria-label="복구 선택">' : '';
       return '<div class="note-card' + (active ? ' active' : '') + '" data-note="' + esc(id) + '" role="button" tabindex="0">' +
         '<div class="note-card-top"><span class="note-card-title">' + esc(n.title || '제목 없는 노트') + '</span>' +
         '<span class="note-card-actions">' + trashChk +
@@ -657,7 +663,10 @@
   }
   function renderTrashBulkBar() {
     const bar = $('#trashBulkBar'); if (!bar) return;
-    const on = S.tab === 'trash';
+    const onTrash = S.tab === 'trash';
+    const notice = $('#trashAdminNotice'); if (notice) notice.hidden = !(onTrash && !isAdmin());
+    // 휴지통 일괄 선택/복구는 관리자 전용 (일반 사용자·부관리자는 복구 불가)
+    const on = onTrash && isAdmin();
     bar.hidden = !on;
     if (!on) return;
     const visible = (S.trashVisibleIds || []).filter((id) => S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
@@ -741,7 +750,8 @@
     $('#btnEditNote').hidden = !caps.canEdit || note.deleted === true;
     $('#btnRealtimeStart').hidden = !caps.canRealtime || note.deleted === true || rtActive;
     $('#btnDeleteNote').hidden = !caps.canDelete || note.deleted === true;
-    $('#btnRestoreNote').hidden = !caps.canDelete || note.deleted !== true;
+    $('#btnRestoreNote').hidden = !(isAdmin() && caps.canDelete && note.deleted === true);
+    const pwm = $('#viewerPrintWatermark'); if (pwm) pwm.classList.toggle('non-admin', !isAdmin());
     $('#btnSharePanel').hidden = !(caps.isOwner || caps.isAdmin);
     $('#btnAdminHistory').hidden = !isAdmin();
     $('#btnJoinRealtime').hidden = !(rtActive && caps.canRealtime);
@@ -757,6 +767,7 @@
     }
     if (note.locked && !isAdmin()) hint = '관리자가 이 노트를 잠갔어요. 보기만 가능해요.';
     if (isMaint() && !isAdmin()) hint = '긴급 점검 모드 중이라 편집할 수 없어요.';
+    if (note.deleted === true && !isAdmin()) hint = '휴지통의 노트는 관리자만 복구할 수 있어요.';
     $('#viewerPermHint').hidden = !hint; $('#viewerPermHint').textContent = hint;
     renderPresence();
     updateRealtimeUi();
@@ -1363,13 +1374,13 @@
     const note = curNote(); if (!note) return;
     const base = N.safeFilename(note.title, 'note');
     const ok = kind === 'md'
-      ? N.downloadText(base + '.md', noteToMarkdown(note), 'text/markdown')
-      : N.downloadText(base + '.txt', noteToPlain(note), 'text/plain');
+      ? N.downloadText(base + '.md', withExportWatermark(noteToMarkdown(note)), 'text/markdown')
+      : N.downloadText(base + '.txt', withExportWatermark(noteToPlain(note)), 'text/plain');
     if (ok) N.toast((kind === 'md' ? '.md' : '.txt') + ' 파일로 내보냈어요.', 'success'); else N.toast('내보내지 못했어요.', 'error');
   }
   function copyNoteText() {
     const note = curNote(); if (!note) return;
-    N.copyText(noteToPlain(note)).then((ok) => N.toast(ok ? '노트를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
+    N.copyText(withExportWatermark(noteToPlain(note))).then((ok) => N.toast(ok ? '노트를 클립보드에 복사했어요.' : '복사하지 못했어요.', ok ? 'success' : 'error'));
   }
   function copyAllLinks() {
     const note = curNote(); if (!note) return;
@@ -1401,6 +1412,7 @@
     refreshEditorPreview();
   }
   async function restoreTrashSelected() {
+    if (!isAdmin()) { N.toast('휴지통의 노트는 관리자만 복구할 수 있어요.', 'warn'); return; }
     if (isMaint() && !isAdmin()) { N.toast('긴급 점검 모드 중에는 복구할 수 없어요.', 'error'); return; }
     const ids = Object.keys(S.trashSel).filter((id) => S.trashSel[id] && S.notes[id] && S.notes[id].deleted === true && S.notes[id].ownerUid === S.uid);
     if (!ids.length) { N.toast('복구할 노트를 선택해 주세요.', 'warn'); return; }
@@ -1428,6 +1440,7 @@
   }
   async function setNoteDeleted(deleted) {
     const id = S.currentNoteId; const note = S.notes[id]; if (!note) return;
+    if (deleted === false && !isAdmin()) { N.toast('휴지통의 노트는 관리자만 복구할 수 있어요.', 'warn'); return; }
     const caps = noteCaps(id);
     if (!caps.canDelete) { N.toast('삭제 권한이 없어요.', 'error'); return; }
     if (deleted === false) {

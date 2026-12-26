@@ -326,6 +326,10 @@ setGroup('static');
   check('emailIndex write binds key to lowercased email', R.emailIndex.$emailKey['.write'].includes('auth.token.email') && R.emailIndex.$emailKey['.validate'].includes('.replace('));
   check('userShareInbox mirrors noteShares', R.userShareInbox.$uid.$noteId['.validate'].includes("root.child('noteShares')"));
   check('note validate non-admin ownerUid immutable (ADMIN-only transfer)', R.notes.$noteId['.validate'].includes('previousOwnerUid') && R.notes.$noteId['.validate'].includes("val() === now"));
+  // 2026-12-26 — 휴지통 복구(삭제 상태 true→false)는 ADMIN 전용, 소프트 삭제(false→true)는 소유자·권한자 가능
+  check('notes .validate trash restore (true→false) is ADMIN-only', R.notes.$noteId['.validate'].includes(": ((newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid) || (auth != null && root.child('roles').child(auth.uid).val() === 'admin' && newData.child('deleted').val() === false))") && !R.notes.$noteId['.validate'].includes("|| newData.child('deleted').val() === false)) "));
+  check('notes .write blocks non-admin writes on a trashed note (data.deleted !== true in owner & share branches)', (R.notes.$noteId['.write'].match(/data\.child\('deleted'\)\.val\(\) !== true/g) || []).length >= 3);
+  check('notes .write soft delete (false→true) requires deletedAt === now & deletedBy === auth.uid (owner & shared delete perm), restore not granted non-admin', R.notes.$noteId['.write'].includes("(data.child('deleted').val() === false && newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid") && R.notes.$noteId['.write'].includes("newData.child('deletedBy').val() === auth.uid && (root.child('noteShares').child($noteId).child(auth.uid).child('perms').child('delete').val() === true)") && !R.notes.$noteId['.write'].includes("(newData.child('deleted').val() !== data.child('deleted').val() && "));
   check('userModeration self-read fields exclude adminMemo', Object.keys(R.userModeration.$uid).filter((k) => !k.startsWith('.')).every((k) => k === 'adminMemo' ? Object.keys(R.userModeration.$uid[k]).length === 0 : true));
   // 2026-12-25 추가 기능 정적 계약
   check('singleMode optional boolean validated on notes', !!(R.notes.$noteId['.validate'].includes("newData.child('singleMode')") && R.notes.$noteId['.validate'].includes("newData.child('singleMode').isBoolean()")) && R.notes.$noteId.singleMode && R.notes.$noteId.$other['.validate'] === false);
@@ -544,7 +548,16 @@ function editedNote(note, actor, patch, now) {
   check('owner soft-delete missing deletedAt/by DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { deleted: true }), R));
   check('hard delete note (null) DENIED', !tryWrite('uid-user', 'notes/n-u1', null, R));
   check('hard delete note DENIED even for ADMIN', !tryWrite('uid-admin', 'notes/n-u1', null, R));
-  check('owner restore deleted note ALLOWED', (() => { const R2 = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); const rn = editedNote(R2.notes['n-u1'], 'uid-user', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return tryWrite('uid-user', 'notes/n-u1', rn, R2); })());
+  // 휴지통 복구는 ADMIN 전용 — user 는 소프트 삭제(false→true) 가능, 복구(true→false) 불가 + 휴지통 노트 수정 불가
+  const RTrash = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); });
+  const restoredByOwner = (() => { const rn = editedNote(RTrash.notes['n-u1'], 'uid-user', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return rn; })();
+  check('user restore own trashed note (deleted: true → false) DENIED (admin-only restore)', !tryWrite('uid-user', 'notes/n-u1', restoredByOwner, RTrash));
+  check('user direct child write notes/n-u1/deleted = false DENIED', !tryWrite('uid-user', 'notes/n-u1/deleted', false, RTrash));
+  check('user restore with leftover deletedAt/deletedBy DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(RTrash.notes['n-u1'], 'uid-user', { deleted: false, deletedAt: T0, deletedBy: 'uid-user' }), RTrash));
+  check('user cannot edit content of own trashed note DENIED (title change, stays deleted:true)', !tryWrite('uid-user', 'notes/n-u1', editedNote(RTrash.notes['n-u1'], 'uid-user', { title: '휴지통에서 수정' }), RTrash));
+  check('user cannot edit a child section of own trashed note DENIED', !tryWrite('uid-user', 'notes/n-u1/sections/s1', sec('s1', { body: '휴지통 섹션 수정' }), RTrash));
+  check('user cannot tamper deletedAt/deletedBy on own trashed note DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(RTrash.notes['n-u1'], 'uid-user', { deletedAt: T0 + 1 }), RTrash) && !tryWrite('uid-user', 'notes/n-u1', editedNote(RTrash.notes['n-u1'], 'uid-user', { deletedBy: 'uid-admin' }), RTrash));
+  check('user cannot resurrect trashed note by rewriting deleted:false with revoked rev (same-state false + deletedAt cleared) DENIED', !tryWrite('uid-user', 'notes/n-u1', Object.assign({}, RTrash.notes['n-u1'], { deleted: false, revNumber: RTrash.notes['n-u1'].revNumber + 1, updatedAt: NOW, updatedBy: 'uid-user' }), RTrash));
   check('invalid javascript: link URL DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { l1: lnk('l1', { url: 'javascript:alert(1)' }) } }), R));
   check('invalid data: link URL DENIED', !tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { l1: lnk('l1', { url: 'data:text/html,<script>1</script>' }) } }), R));
   check('http link URL ALLOWED', tryWrite('uid-user', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-user', { links: { l1: lnk('l1', { url: 'http://example.com/a' }) } }), R));
@@ -624,6 +637,10 @@ function editedNote(note, actor, patch, now) {
   // edit + delete
   const Rdel = withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, delete: true }) }));
   check('edit+delete collaborator can soft-delete note', tryWrite('uid-other', 'notes/n-u1', editedNote(Rdel.notes['n-u1'], 'uid-other', { deleted: true, deletedAt: NOW, deletedBy: 'uid-other' }), Rdel));
+  const RdelTrash = withShare('uid-other', mkShare({ targetUid: 'uid-other', perms: mkPerms({ edit: true, delete: true }) }));
+  RdelTrash.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' });
+  check('edit+delete collaborator restore trashed note DENIED (admin-only restore)', (() => { const rn = editedNote(RdelTrash.notes['n-u1'], 'uid-other', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return !tryWrite('uid-other', 'notes/n-u1', rn, RdelTrash); })());
+  check('edit+delete collaborator cannot edit content of trashed shared note DENIED', !tryWrite('uid-other', 'notes/n-u1', editedNote(RdelTrash.notes['n-u1'], 'uid-other', { title: '휴지통 공유 노트 수정' }), RdelTrash));
   check('edit+delete collaborator (no realtime) cannot start realtime', !tryWrite('uid-other', 'realtimeDrafts/n-u1', mkDraftBy('uid-other', { proofUid: 'uid-other' }), Rdel));
 
   // revoked share → no access
@@ -895,6 +912,18 @@ setGroup('subadmin');
   check('admin cannot write permissions with unknown key', !tryWrite('uid-admin', 'permissions', Object.assign(mkPerms(), { evil: true }), R));
   check('permissions hard delete DENIED', !tryWrite('uid-admin', 'permissions', null, R));
   check('permissions partial write: subadmin subtree write enforces matrix', !tryWrite('uid-admin', 'permissions/user', Object.assign(defaultPerms().user, { approveSignup: true }), R));
+
+  // 휴지통 복구는 ADMIN 전용 (subadmin 불가) — 소프트 삭제는 가능
+  const RsubTrashOwn = buildRoot((r) => {
+    r.notes['n-sub1'] = mkNote({ ownerUid: 'uid-sub', ownerEmail: EMAILS['uid-sub'], title: '부관리자 노트', createdBy: 'uid-sub', updatedBy: 'uid-sub', revNumber: 1 });
+    r.notes['n-sub1-trash'] = mkNote({ ownerUid: 'uid-sub', ownerEmail: EMAILS['uid-sub'], title: '부관리자 휴지통 노트', createdBy: 'uid-sub', updatedBy: 'uid-sub', revNumber: 2, deleted: true, deletedAt: T0, deletedBy: 'uid-sub' });
+    r.userNotes['uid-sub'] = { 'n-sub1': { active: true, deleted: false, updatedAt: T0 }, 'n-sub1-trash': { active: true, deleted: false, updatedAt: T0 } };
+  });
+  check('subadmin soft-delete own note ALLOWED (deleted: false → true)', tryWrite('uid-sub', 'notes/n-sub1', editedNote(RsubTrashOwn.notes['n-sub1'], 'uid-sub', { deleted: true, deletedAt: NOW, deletedBy: 'uid-sub' }), RsubTrashOwn));
+  check('subadmin restore own trashed note (deleted: true → false) DENIED (admin-only restore)', (() => { const rn = editedNote(RsubTrashOwn.notes['n-sub1-trash'], 'uid-sub', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return !tryWrite('uid-sub', 'notes/n-sub1-trash', rn, RsubTrashOwn); })());
+  check('subadmin cannot edit own trashed note content DENIED', !tryWrite('uid-sub', 'notes/n-sub1-trash', editedNote(RsubTrashOwn.notes['n-sub1-trash'], 'uid-sub', { title: '수정' }), RsubTrashOwn));
+  const RsubTrashOther = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); });
+  check('subadmin cannot restore another user\'s trashed note DENIED', (() => { const rn = editedNote(RsubTrashOther.notes['n-u1'], 'uid-sub', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return !tryWrite('uid-sub', 'notes/n-u1', rn, RsubTrashOther); })());
 }
 
 /* ════════════════════════════ ADMIN ════════════════════════════════════════ */
@@ -919,6 +948,9 @@ setGroup('admin');
   // admin soft delete / restore
   check('admin soft-delete note ALLOWED', tryWrite('uid-admin', 'notes/n-u1', editedNote(R.notes['n-u1'], 'uid-admin', { deleted: true, deletedAt: NOW, deletedBy: 'uid-admin' }), R));
   check('admin restore note ALLOWED', (() => { const R2 = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-admin' }); }); const rn = editedNote(R2.notes['n-u1'], 'uid-admin', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return tryWrite('uid-admin', 'notes/n-u1', rn, R2); })());
+  check('admin restore another user\'s trashed note ALLOWED (any note)', (() => { const R2 = buildRoot((r) => { r.notes['n-o1'] = mkNote({ ownerUid: 'uid-other', ownerEmail: EMAILS['uid-other'], title: '다른사람 노트', createdBy: 'uid-other', updatedBy: 'uid-other', revNumber: 2, deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); const rn = editedNote(R2.notes['n-o1'], 'uid-admin', { deleted: false }); delete rn.deletedAt; delete rn.deletedBy; return tryWrite('uid-admin', 'notes/n-o1', rn, R2); })());
+  check('admin restore with leftover deletedAt/deletedBy DENIED (validate still enforced)', !(() => { const R2 = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); return tryWrite('uid-admin', 'notes/n-u1', editedNote(R2.notes['n-u1'], 'uid-admin', { deleted: false, deletedAt: T0, deletedBy: 'uid-user' }), R2); })());
+  check('admin can edit content of a trashed note keeping deleted:true ALLOWED', (() => { const R2 = buildRoot((r) => { r.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' }); }); return tryWrite('uid-admin', 'notes/n-u1', editedNote(R2.notes['n-u1'], 'uid-admin', { title: '관리자 휴지통 노트 수정' }), R2); })());
 
   // share approval / rejection / force share / force unshare / perms update
   const pinvite = mkShare({ targetUid: 'uid-other', status: 'pending_admin', adminApproved: false, forced: false, perms: mkPerms({ edit: true }), invitedBy: 'uid-user', invitedByEmail: EMAILS['uid-user'], createdAt: T0, updatedAt: T0, deleted: false });

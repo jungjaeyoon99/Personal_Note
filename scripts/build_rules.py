@@ -876,10 +876,10 @@ note_validate = (
     # 소유권 이전 메타(ADMIN 전용): ownerUid 가 바뀌면 previousOwnerUid/transferredAt 필수
     "&& (newData.child('ownerUid').val() === data.child('ownerUid').val() "
     "     || (" + ADMIN + " && newData.child('previousOwnerUid').val() === data.child('ownerUid').val() && newData.child('transferredAt').val() === now)) "
-    # 삭제 상태 전이
-    "&& (newData.child('deleted').val() === data.child('deleted').val() "
+    # 삭제 상태 전이 — 소프트 삭제(false→true)는 소유자·권한자, 휴지통 복구(true→false)는 ADMIN 전용
+    "&& (data.exists() === false || ((newData.child('deleted').val() === data.child('deleted').val()) "
     "     ? (newData.child('deleted').val() === false || (newData.child('deletedAt').val() === data.child('deletedAt').val() && newData.child('deletedBy').val() === data.child('deletedBy').val())) "
-    "     : ((newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid) || newData.child('deleted').val() === false)) "
+    "     : ((newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid) || (" + ADMIN + " && newData.child('deleted').val() === false)))) "
     "))"
 )
 
@@ -899,13 +899,13 @@ note_write = (
     "(data.exists() === false && (" + ADMIN + " || (" + ACTIVE + " && " + MAINT_OK + f" && {can('createNote')} && newData.child('ownerUid').val() === auth.uid))) "
     "|| (data.exists() === true && ("
     + ADMIN
-    + " || (data.child('locked').val() !== true && " + ACTIVE + " && " + MAINT_OK + " && data.child('ownerUid').val() === auth.uid && ("
-    "    (newData.child('deleted').val() !== data.child('deleted').val() && " + can("deleteOwnNote") + ") "
+    + " || (data.child('locked').val() !== true && data.child('deleted').val() !== true && " + ACTIVE + " && " + MAINT_OK + " && data.child('ownerUid').val() === auth.uid && ("
+    "    (data.child('deleted').val() === false && newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid && " + can("deleteOwnNote") + ") "
     "    || (newData.child('deleted').val() === data.child('deleted').val() && " + can("editOwnNote") + ")"
     "  )) "
-    " || (data.child('locked').val() !== true && " + ACTIVE + " && " + MAINT_OK + f" && {SHARE_ACTIVE_ME} && newData.child('ownerUid').val() === data.child('ownerUid').val() && ("
+    " || (data.child('locked').val() !== true && data.child('deleted').val() !== true && " + ACTIVE + " && " + MAINT_OK + f" && {SHARE_ACTIVE_ME} && newData.child('ownerUid').val() === data.child('ownerUid').val() && ("
     "    (newData.child('deleted').val() === data.child('deleted').val() && " + SHARE_PERM_EDIT + ") "
-    "    || (newData.child('deleted').val() !== data.child('deleted').val() && " + SHARE_PERM_DELETE + ")"
+    "    || (data.child('deleted').val() === false && newData.child('deleted').val() === true && newData.child('deletedAt').val() === now && newData.child('deletedBy').val() === auth.uid && " + SHARE_PERM_DELETE + ")"
     "  ))"
     "))"
     "))"
