@@ -3031,6 +3031,101 @@ def main():
             ctx_m.close()
             C.set_group("admin")
 
+            # ─────────────────────────────────────────────────────────────
+            # ADMIN BYPASS ALL PERMISSIONS — permissions 전부 false · users/{admin} 없음 · 점검 모드 · 본인 차단+타임아웃
+            #   Jaeyun: "Admin 의 permission 은 console 에서 false 여도 그냥 뚫을 수 있게 해줘."
+            # ─────────────────────────────────────────────────────────────
+            C.set_group("adminbypass")
+            errs_ab = all_errs.setdefault("adminbypass", [])
+            hostile = json.loads(json.dumps(build_seed()))
+            perm_keys_ab = ["createNote", "editOwnNote", "deleteOwnNote", "shareNote", "realtimeEdit", "approveSignup", "viewAccessLogs", "viewAuditLogs", "timeoutUser", "banUser"]
+            hostile["permissions"] = {r: {k: False for k in perm_keys_ab} for r in ["admin", "subadmin", "user"]}
+            hostile["users"].pop("uid-admin", None)           # 프로필 레코드 없음
+            hostile["userDirectory"].pop("uid-admin", None)
+            hostile["emailIndex"] = {k: v for k, v in hostile["emailIndex"].items() if v.get("uid") != "uid-admin"}
+            hostile["settings"]["maintenanceMode"] = True     # 긴급 점검(읽기 전용) 모드
+            hostile["userModeration"]["uid-admin"] = {"banned": True, "banReason": "시험 차단", "banBy": "uid-admin", "banAt": T0, "banUntil": 0, "timeoutUntil": NOW + 3600000, "timeoutReason": "시험 타임아웃", "timeoutBy": "uid-admin", "timeoutAt": T0, "updatedAt": T0, "updatedBy": "uid-admin"}
+            ctx_ab, _ = make_context(browser, hostile, base)
+            p_ab = new_page(ctx_ab, uid="uid-admin", errs=errs_ab, url=base)
+            p_ab.wait_for_selector("#viewWorkspace:not([hidden])", timeout=12000)
+            C.check("hostile admin: workspace opens with permissions all false + maintenance + banned/timeout + no users profile", p_ab.locator("#viewWorkspace").is_visible())
+            C.check("hostile admin: moderation overlay hidden, pending/rejected views not shown", p_ab.locator("#modOverlay").is_hidden() and p_ab.locator("#viewPending").is_hidden() and p_ab.locator("#viewRejected").is_hidden())
+            C.check("hostile admin: role badge 관리자 + admin panel button visible + 무제한 cap chip", "관리자" in p_ab.locator("#roleBadge").inner_text() and p_ab.locator("#btnAdminPanel").is_visible() and "무제한" in p_ab.locator("#noteCapChip").inner_text())
+            prof_ab = mock_get(p_ab, "users/uid-admin")
+            C.check("hostile admin: missing profile auto-created approved + selfApproved (rules ADMIN bypass)", bool(prof_ab) and prof_ab.get("status") == "approved" and prof_ab.get("selfApproved") is True, str(prof_ab)[:160])
+            no_denied(p_ab, "hostile admin login/profile bootstrap")
+            # 1) 새 노트 생성 (점검 모드 + 권한 전부 false)
+            p_ab.click("#btnNewNote")
+            p_ab.wait_for_selector("#templatePicker")
+            p_ab.click('.tpl-chip[data-tpl="blank"]')
+            p_ab.wait_for_selector("#noteEditor:not([hidden])")
+            p_ab.fill("#editTitle", "적대적 환경 관리자 노트")
+            p_ab.click("#btnSaveNote")
+            p_ab.wait_for_selector("#noteViewer:not([hidden])")
+            ab_note = p_ab.evaluate("document.querySelector('#noteList .note-card.active').dataset.note")
+            ab_n = mock_get(p_ab, "notes/" + ab_note) or {}
+            C.check("hostile admin CREATE note via UI ALLOWED (create rev 1 → first save rev 2, owner admin, maintenance ignored)", ab_n.get("revNumber") == 2 and ab_n.get("ownerUid") == "uid-admin" and ab_n.get("title") == "적대적 환경 관리자 노트" and any(h.get("revNumber") == 1 for h in (mock_get(p_ab, "noteHistory/" + ab_note) or {}).values()), str(ab_n)[:180])
+            # 2) 일반 저장 (rev 2 + noteHistory append)
+            p_ab.click("#btnEditNote")
+            p_ab.wait_for_selector("#noteEditor:not([hidden])")
+            p_ab.fill("#editTitle", "적대적 환경 관리자 노트 (수정)")
+            p_ab.click("#btnSaveNote")
+            p_ab.wait_for_selector("#noteViewer:not([hidden])")
+            ab_n2 = mock_get(p_ab, "notes/" + ab_note) or {}
+            C.check("hostile admin EDIT note via UI ALLOWED (rev 3 + noteHistory append)", ab_n2.get("revNumber") == 3 and ab_n2.get("title") == "적대적 환경 관리자 노트 (수정)" and any(h.get("revNumber") == 3 for h in (mock_get(p_ab, "noteHistory/" + ab_note) or {}).values()), str(ab_n2)[:160])
+            # 3) 공유 요청 (noteShares + userShareInbox 멀티패스)
+            p_ab.click("#btnShareMenu")
+            p_ab.wait_for_selector("#noteModal #shareInviteForm")
+            p_ab.fill("#shareEmail", "other@note.test")
+            p_ab.check("#permEdit")
+            p_ab.click("#btnShareInvite")
+            p_ab.wait_for_function("(id) => !!(window.__mockGet('noteShares/' + id + '/uid-other'))", arg=ab_note, timeout=6000)
+            ab_share = mock_get(p_ab, "noteShares/" + ab_note + "/uid-other") or {}
+            ab_inbox = mock_get(p_ab, "userShareInbox/uid-other/" + ab_note) or {}
+            C.check("hostile admin SHARE invite via 공유 modal ALLOWED (pending_admin + inbox mirror)", ab_share.get("status") == "pending_admin" and ab_share.get("invitedBy") == "uid-admin" and ab_inbox.get("status") == "pending_admin", str(ab_share)[:160])
+            p_ab.click("#btnShareClose")
+            p_ab.wait_for_function("!document.getElementById('noteModal')")
+            # 4) 실시간 편집 시작 (혼자 쓰는 노트 · proofUid 없이 · 점검 모드)
+            p_ab.wait_for_function("document.getElementById('btnRealtimeStart') && !document.getElementById('btnRealtimeStart').hidden && !document.getElementById('btnRealtimeStart').disabled", timeout=6000)
+            p_ab.click("#btnRealtimeStart")
+            p_ab.wait_for_selector("#rtToolbar:not([hidden])", timeout=6000)
+            ab_draft = mock_get(p_ab, "realtimeDrafts/" + ab_note) or {}
+            C.check("hostile admin REALTIME start on solo note ALLOWED (no proofUid)", ab_draft.get("active") is True and "proofUid" not in ab_draft, str(ab_draft)[:120])
+            p_ab.click("#btnRtEnd")
+            p_ab.wait_for_selector("#noteViewer:not([hidden])", timeout=6000)
+            no_denied(p_ab, "hostile admin workspace create/edit/share/realtime")
+            no_hard_delete(p_ab, "hostile admin workspace ops")
+            # 5) 관리자 패널 (권한 전부 false + 점검 모드여도 열리고 데이터 로드)
+            p_ab.goto(base + "admin/")
+            p_ab.wait_for_selector("#adminMain:not([hidden])", timeout=12000)
+            p_ab.wait_for_function("document.getElementById('stUsers').textContent !== '0'")
+            C.check("hostile admin: /admin/ opens & loads data with permissions all false + maintenance ON", p_ab.locator("#adminMain").is_visible() and int(p_ab.locator("#stUsers").inner_text()) >= 7)
+            admin_tab(p_ab, "notes")
+            p_ab.wait_for_timeout(120)
+            C.check("hostile admin: admin notes tab lists the hostile admin note", "적대적 환경 관리자 노트" in p_ab.locator("#tab-notes").inner_text())
+            admin_tab(p_ab, "logs")
+            p_ab.wait_for_timeout(120)
+            C.check("hostile admin: admin logs tab readable (adminLogs/accessLogs read)", p_ab.locator("#tab-logs").is_visible())
+            no_denied(p_ab, "hostile admin /admin/")
+            # 6) 규칙 수준 ADMIN 우회(UI 로는 안 닿는 경로): 루트 읽기 + 타인 emailIndex 쓰기
+            root_read = sdk_read(p_ab, "/")
+            C.check("hostile admin: SDK read of root '/' ALLOWED (root .read ADMIN)", root_read == "ALLOW", root_read)
+            idx_res = p_ab.evaluate("""async () => {
+              try { await firebase.database().ref('emailIndex/someone@note,test').set({ uid: 'uid-new', email: 'someone@note.test', createdAt: firebase.database.ServerValue.TIMESTAMP }); return 'ALLOW'; }
+              catch (e) { return (e && e.code) || ('ERR:' + e.message); }
+            }""")
+            C.check("hostile admin: SDK write emailIndex for another user ALLOWED", idx_res == "ALLOW", idx_res)
+            C.check("hostile admin: emailIndex record persisted for other uid", (mock_get(p_ab, "emailIndex/someone@note,test") or {}).get("uid") == "uid-new")
+            # 7) 콘솔에서 users/uid-admin.status 를 rejected 로 바꿔도 ADMIN 은 워크스페이스로 통과
+            mock_update(p_ab, "users/uid-admin", {"email": EMAILS["uid-admin"], "displayName": "관리자", "status": "rejected", "createdAt": T0, "updatedAt": NOW, "deleted": False})
+            p_ab.goto(base)
+            p_ab.wait_for_selector("#viewWorkspace:not([hidden])", timeout=12000)
+            C.check("hostile admin: console-set users/uid-admin status rejected → still enters workspace (client gate ADMIN bypass)", p_ab.locator("#viewWorkspace").is_visible() and p_ab.locator("#viewRejected").is_hidden())
+            no_denied(p_ab, "hostile admin rejected-status bypass")
+            p_ab.close()
+            ctx_ab.close()
+            C.set_group("admin")
+
             # ── 최종: 콘솔 에러 0 / 하드 삭제 0 ──
             for pg_name, page_obj in [("user", pu), ("other", po), ("mate", pm), ("admin", pa)]:
                 no_hard_delete(page_obj, pg_name)

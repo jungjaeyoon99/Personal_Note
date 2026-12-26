@@ -332,7 +332,10 @@
     const p = S.profile;
     const st = p ? p.status : 'pending';
     let key;
-    if (!p) key = 'loading';
+    // ADMIN 역할은 권한 매트릭스·프로필 승인 상태(user-role)와 무관하게 항상 워크스페이스로 통과한다
+    // (규칙의 ADMIN 우회와 동일한 정책 — 콘솔에서 users/{adminUid}.status 가 pending/rejected 로 바뀌어도 막히지 않음)
+    if (S.role === 'admin') key = 'workspace';
+    else if (!p) key = 'loading';
     else if (st === 'pending') key = 'pending';
     else if (st === 'rejected') key = 'rejected';
     else key = 'workspace';

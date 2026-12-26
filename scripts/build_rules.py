@@ -319,11 +319,15 @@ emailIndex = {
     ".read": ADMIN,
     "$emailKey": {
         ".read": "auth != null",
+        # ADMIN 은 어떤 사용자의 이메일 인덱스든 만들 수 있다(권한·승인 상태·점검 모드 무관).
+        # 일반 사용자는 기존처럼 본인 이메일만, 아직 없는 키에만.
         ".write": (
-            "newData.exists() && auth != null && data.exists() === false "
+            "newData.exists() && auth != null && ("
+            + ADMIN + " "
+            "|| (data.exists() === false "
             "&& newData.child('uid').val() === auth.uid "
             "&& " + AUTH_EMAIL_EQ + " "
-            "&& newData.child('createdAt').val() === now"
+            "&& newData.child('createdAt').val() === now))"
         ),
         ".validate": (
             "$emailKey.matches(/" + UKEY_RE + "/) && newData.exists() "
@@ -1220,9 +1224,11 @@ rp_write = (
     "newData.exists() && ("
     "(auth == null && " + GUEST_LINK_OK + " && " + GUEST_PERM_REALTIME + " && " + GUEST_LOCKED_OK + " && $uid.matches(/" + GUEST_UID_RE + "/)) "
     "|| (auth != null && ("
-    "(auth.uid === $uid && (" + ADMIN + " || (" + ACTIVE + " && " + MAINT_OK + " && " + NOTE_OWNER.replace("ownerUid", "locked") + ".val() !== true && "
+    + ADMIN + " "
+    # ADMIN 은 어떤 $uid 자리의 presence 든 쓸 수 있다(권한·승인 상태·점검 모드·잠금 무관).
+    "|| (auth.uid === $uid && (" + ACTIVE + " && " + MAINT_OK + " && " + NOTE_OWNER.replace("ownerUid", "locked") + ".val() !== true && "
     + f"({NOTE_OWNER}.val() === auth.uid || ({SHARE_ACTIVE_ME} && {SHARE_PERM_REALTIME} && {SHARE_PERM_EDIT}))"
-    + ")))"
+    + "))"
     "))"
     ")"
 )
@@ -1568,7 +1574,7 @@ lr_validate = (
     "&& (newData.child('status').val() === 'approved' || newData.child('status').val() === 'rejected' || newData.child('status').val() === 'cancelled' || !newData.child('decidedBy').exists()) "
     "&& (data.exists() === false ? ("
     "  newData.child('createdAt').val() === now && newData.child('deleted').val() === false "
-    "  && newData.child('uid').val() === auth.uid "
+    f"  && ({ADMIN} || newData.child('uid').val() === auth.uid) "
     ") : ("
     "  newData.child('createdAt').val() === data.child('createdAt').val() "
     "  && newData.child('uid').val() === data.child('uid').val() "
@@ -1677,8 +1683,11 @@ userLimitReqIndex = {
         ".write": False,
         "$reqId": {
             ".read": "auth != null && (auth.uid === $uid || " + ADMIN + ")",
+            # ADMIN 은 누구의 한도 요청 인덱스든 쓸 수 있다. 일반 사용자는 본인 + 승인 상태만.
+            # write-once(data.exists() === false)는 ADMIN 포함 모두 유지.
             ".write": (
-                "newData.exists() && data.exists() === false && auth != null && auth.uid === $uid && " + APPROVED + " "
+                "newData.exists() && data.exists() === false && auth != null "
+                "&& (" + ADMIN + " || (auth.uid === $uid && " + APPROVED + ")) "
                 "&& newData.parent().parent().parent().child('limitRequests').child($reqId).child('uid').val() === $uid"
             ),
             ".validate": "newData.isBoolean() && newData.val() === true",
@@ -1687,9 +1696,11 @@ userLimitReqIndex = {
 }
 
 # ── root ─────────────────────────────────────────────────────────────────────
+# ADMIN 은 루트 포함 어느 경로든 읽을 수 있다(권한 매트릭스·users 프로필·점검 모드·제재와 무관).
+# 쓰기는 여전히 경로별 규칙으로만 허용한다(하드 삭제/덮어쓰기 방지 · 루트 .write 는 false 유지).
 rules = {
     "rules": {
-        ".read": False,
+        ".read": ADMIN,
         ".write": False,
         "roles": roles,
         "permissions": permissions,

@@ -1479,6 +1479,185 @@ setGroup('multipath');
   check('multipath harsh: userLimitReqIndex alone (no limitRequest in same update) DENIED', !tryWrite('uid-user', 'userLimitReqIndex/uid-user/lr1', true, buildRoot()));
 }
 
+/* ═══════════════ ADMIN BYPASS ALL PERMISSIONS (2026-12-26) ══════════════
+   Jaeyun: "Admin 의 permission 은 console 에서 false 여도 그냥 뚫을 수 있게 해줘.
+            Admin 은 rules 에서 모든 곳에 접근할 수 있게 해줘."
+   ADMIN 역할(roles/{uid} === 'admin')은 permissions 매트릭스가 전부 false 거나 아예 없어도,
+   users/{uid} 프로필이 없거나 approved 가 아니어도, 점검 모드(maintenanceMode) 중이어도,
+   본인 userModeration 에 차단·타임아웃 기록이 있어도 규칙의 모든 읽기/쓰기를 통과해야 한다.
+   단, 필드 형식 검증(.validate) · 하드 삭제 금지(newData.exists()) · roles 콘솔 전용 ·
+   append-only 자기-행위 로그 · admin 계정 보호 같은 불변식은 그대로 유지한다. */
+setGroup('adminbypass');
+{
+  const ADMIN_EXPR = "root.child('roles').child(auth.uid).val() === 'admin'";
+  const PERM_KEYS = ['createNote', 'editOwnNote', 'deleteOwnNote', 'shareNote', 'realtimeEdit', 'approveSignup', 'viewAccessLogs', 'viewAuditLogs', 'timeoutUser', 'banUser'];
+  function hostileRoot(mode) {
+    return buildRoot((r) => {
+      if (mode === 'allfalse') {
+        const allFalse = () => { const o = {}; PERM_KEYS.forEach((k) => { o[k] = false; }); return o; };
+        r.permissions = { admin: allFalse(), subadmin: allFalse(), user: allFalse() };
+      } else {
+        delete r.permissions;                 // 권한 매트릭스 자체가 없음
+      }
+      delete r.users['uid-admin'];            // ADMIN 프로필 레코드 없음
+      delete r.userDirectory['uid-admin'];
+      r.settings.maintenanceMode = true;      // 긴급 점검(읽기 전용) 모드
+      r.settings.maxNotesPerUser = 1;
+      r.settings.realtimeLimits = { daily: 0, weekly: 0, monthly: 0, sessionMinutes: 1 };
+      // 콘솔에서 직접 넣은 ADMIN 본인 제재 기록(영구 차단 + 타임아웃 동시에)
+      r.userModeration['uid-admin'] = mkMod({ banned: true, banReason: '시험 차단', banBy: 'uid-admin', banAt: T0, banUntil: 0, timeoutUntil: NOW + 3600000, timeoutReason: '시험 타임아웃', timeoutBy: 'uid-admin', timeoutAt: T0 });
+    });
+  }
+  function mpUpdate(actor, updates, root, now) {
+    const pre = root || hostileRoot();
+    let post = clone(pre);
+    const paths = Object.keys(updates);
+    for (const p of paths) post = RE.setAtPath(post, p, updates[p] === undefined ? null : updates[p]);
+    let ok = true;
+    for (const p of paths) {
+      const v = updates[p] === undefined ? null : updates[p];
+      const res = ENGINE.checkWrite(p, v, { auth: actor ? authOf(actor) : null, root: pre, postRoot: post, now: now || NOW });
+      if (!res.allowed) ok = false;
+    }
+    return ok;
+  }
+  const H = hostileRoot();
+  const HF = hostileRoot('allfalse');
+
+  // ── 1) 읽기: 적대적 환경에서도 ADMIN 은 모든 경로를 읽을 수 있다 ──
+  const READ_PATHS = ['', 'roles', 'permissions', 'users', 'userDirectory', 'emailIndex', 'signupPending', 'signupQueue', 'settings', 'notes', 'notes/n-u1', 'notes/n-o1', 'noteHistory', 'noteHistory/n-u1/r1', 'noteShares', 'userShareInbox', 'userNotes', 'realtimeDrafts', 'realtimePresence', 'realtimeUsage', 'adminLogs', 'accessLogs', 'userModeration', 'userModeration/uid-banned', 'limitRequests', 'userLimitReqIndex', 'publicLinks', 'ipBans'];
+  READ_PATHS.forEach((p) => {
+    check('hostile admin READ ' + (p || '/') + ' ALLOWED', tryRead('uid-admin', p, H));
+  });
+  READ_PATHS.forEach((p) => {
+    check('hostile admin READ ' + (p || '/') + ' ALLOWED (permissions all false)', tryRead('uid-admin', p, HF));
+  });
+
+  // ── 2) 쓰기: 적대적 환경에서도 ADMIN 은 모든 데이터 경로에 쓸 수 있다 ──
+  const adminNewNote = mkNote({ title: '관리자 생성', revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-admin', updatedBy: 'uid-admin' });
+  check('hostile admin CREATE note for another user ALLOWED', tryWrite('uid-admin', 'notes/n-new1', adminNewNote, H));
+  check('hostile admin EDIT note ALLOWED', tryWrite('uid-admin', 'notes/n-u1', editedNote(H.notes['n-u1'], 'uid-admin', { title: '관리자 수정' }), H));
+  check('hostile admin SOFT-DELETE note ALLOWED', tryWrite('uid-admin', 'notes/n-u1', editedNote(H.notes['n-u1'], 'uid-admin', { deleted: true, deletedAt: NOW, deletedBy: 'uid-admin' }), H));
+  {
+    const Htrash = hostileRoot();
+    Htrash.notes['n-u1'] = mkNote({ deleted: true, deletedAt: T0, deletedBy: 'uid-user' });
+    const restored = editedNote(Htrash.notes['n-u1'], 'uid-admin', { deleted: false });
+    delete restored.deletedAt; delete restored.deletedBy;
+    check('hostile admin RESTORE trashed note ALLOWED', tryWrite('uid-admin', 'notes/n-u1', restored, Htrash));
+  }
+  {
+    const foNote = mkNote({ ownerUid: 'uid-other', ownerEmail: EMAILS['uid-other'], title: '강제 공유 노트', createdBy: 'uid-admin', createdByAdmin: 'uid-admin', updatedBy: 'uid-admin', forcedOpen: true, revNumber: 1, createdAt: NOW, updatedAt: NOW });
+    check('hostile admin FORCE-OPEN note owned by another user ALLOWED', tryWrite('uid-admin', 'notes/n-fo1', foNote, H));
+  }
+  {
+    const Hhist = hostileRoot();
+    Hhist.notes['n-u1'] = editedNote(Hhist.notes['n-u1'], 'uid-admin', { title: '관리자 수정' });
+    check('hostile admin APPEND noteHistory ALLOWED', tryWrite('uid-admin', 'noteHistory/n-u1/r4', mkHist(4, { createdAt: NOW, editorUid: 'uid-admin', editorEmail: EMAILS['uid-admin'], editorRole: 'admin', summary: '관리자 수정', after: mkSnap({ title: '관리자 수정', revNumber: 4 }) }), Hhist));
+  }
+  {
+    const forcedShare = mkShare({ targetUid: 'uid-mate', status: 'accepted', adminApproved: true, forced: true, perms: mkPerms({ edit: true, realtime: true }), invitedBy: 'uid-admin', invitedByEmail: EMAILS['uid-admin'], createdAt: NOW, updatedAt: NOW, deleted: false, approvedBy: 'uid-admin', approvedByEmail: EMAILS['uid-admin'], approvedAt: NOW, grantedBy: 'uid-admin', grantedByEmail: EMAILS['uid-admin'], grantedAt: NOW });
+    delete forcedShare.respondedAt;
+    check('hostile admin FORCE-SHARE + inbox mirror (multipath) ALLOWED', mpUpdate('uid-admin', { 'noteShares/n-u1/uid-mate': forcedShare, 'userShareInbox/uid-mate/n-u1': mkInbox('n-u1', 'uid-user', forcedShare) }, H));
+  }
+  check('hostile admin START realtime draft on solo note (no proofUid) ALLOWED', tryWrite('uid-admin', 'realtimeDrafts/n-u1', mkDraftBy('uid-admin'), H));
+  check('hostile admin WRITE own realtimePresence ALLOWED', tryWrite('uid-admin', 'realtimePresence/n-u1/uid-admin', mkPresence({ email: EMAILS['uid-admin'], role: 'admin', lastSeen: NOW }), H));
+  check('hostile admin WRITE another uid realtimePresence ALLOWED', tryWrite('uid-admin', 'realtimePresence/n-u1/uid-user', mkPresence({ email: EMAILS['uid-user'], role: 'user', lastSeen: NOW }), H));
+  check('hostile admin WRITE realtimeUsage of another user ALLOWED', tryWrite('uid-admin', 'realtimeUsage/uid-user/d_20261226', { count: 1, updatedAt: NOW }, H));
+  {
+    const Hlr = hostileRoot();
+    Hlr.limitRequests.lr1 = mkLimitReq({ createdAt: T0, updatedAt: T0 });
+    const lrApproved = Object.assign({}, Hlr.limitRequests.lr1, { status: 'approved', approvedLimit: 30, decidedBy: 'uid-admin', decidedByEmail: EMAILS['uid-admin'], decidedAt: NOW, updatedAt: NOW });
+    check('hostile admin APPROVE limitRequest ALLOWED', tryWrite('uid-admin', 'limitRequests/lr1', lrApproved, Hlr));
+  }
+  check('hostile admin CREATE limitRequest for another uid ALLOWED', tryWrite('uid-admin', 'limitRequests/lr-new', mkLimitReq({ uid: 'uid-user', createdAt: NOW, updatedAt: NOW }), H));
+  check('hostile admin limitRequest + userLimitReqIndex for another uid (multipath) ALLOWED', mpUpdate('uid-admin', { 'limitRequests/lr2': mkLimitReq({ createdAt: NOW, updatedAt: NOW }), 'userLimitReqIndex/uid-user/lr2': true }, H));
+  check('hostile admin WRITE userNotes index of another user ALLOWED', tryWrite('uid-admin', 'userNotes/uid-other/n-u1', { active: true, deleted: false, updatedAt: NOW, transferredFrom: 'uid-user' }, H));
+  check('hostile admin WRITE settings ALLOWED', tryWrite('uid-admin', 'settings/maxNotesPerUser', 25, H));
+  check('hostile admin WRITE permissions ALLOWED', tryWrite('uid-admin', 'permissions', defaultPerms(), H));
+  check('hostile admin WRITE permissions (matrix all false before) ALLOWED', tryWrite('uid-admin', 'permissions', defaultPerms(), HF));
+  check('hostile admin UPDATE users (approve pending) ALLOWED', tryWrite('uid-admin', 'users/uid-pend', Object.assign({}, H.users['uid-pend'], { status: 'approved', updatedAt: NOW }), H));
+  check('hostile admin CREATE users record ALLOWED', tryWrite('uid-admin', 'users/uid-new', { email: EMAILS['uid-new'], displayName: '뉴비', status: 'pending', createdAt: NOW, updatedAt: NOW, deleted: false }, H));
+  check('hostile admin SELF-APPROVE own missing profile (first login) ALLOWED', tryWrite('uid-admin', 'users/uid-admin', { email: EMAILS['uid-admin'], displayName: '관리자', status: 'approved', approvedBy: 'uid-admin', approvedByEmail: EMAILS['uid-admin'], approvedAt: NOW, selfApproved: true, autoApproved: false, createdAt: NOW, updatedAt: NOW, deleted: false }, H));
+  check('hostile admin CREATE userDirectory ALLOWED', tryWrite('uid-admin', 'userDirectory/uid-new', { email: EMAILS['uid-new'], emailLower: EMAILS['uid-new'].toLowerCase(), displayName: '뉴비', createdAt: NOW, updatedAt: NOW }, H));
+  check('hostile admin CREATE emailIndex for another user ALLOWED', tryWrite('uid-admin', 'emailIndex/newbie@note,test', { uid: 'uid-new', email: EMAILS['uid-new'], createdAt: NOW }, H));
+  check('hostile admin RE-WRITE existing emailIndex key ALLOWED', tryWrite('uid-admin', 'emailIndex/user@note,test', { uid: 'uid-user', email: EMAILS['uid-user'], createdAt: NOW }, H));
+  check('hostile admin UPDATE signupPending (approve) ALLOWED', tryWrite('uid-admin', 'signupPending/uid-pend', Object.assign({}, H.signupPending['uid-pend'], { status: 'approved', updatedAt: NOW }), H));
+  check('hostile admin WRITE signupQueue for a new uid ALLOWED', tryWrite('uid-admin', 'signupQueue/uid-new', true, H));
+  {
+    const pl = { noteId: 'n-u1', slug: 'my-note-2026', perms: { view: true, edit: false, realtime: false }, active: true, deleted: false, expiresAt: 0, createdBy: 'uid-admin', createdByEmail: EMAILS['uid-admin'], createdAt: NOW, updatedAt: NOW };
+    check('hostile admin CREATE publicLinks ALLOWED', tryWrite('uid-admin', 'publicLinks/my-note-2026', pl, H));
+  }
+  check('hostile admin APPEND adminLogs (self actor) ALLOWED', tryWrite('uid-admin', 'adminLogs/g1', mkLog({ event: 'note.lock', actorUid: 'uid-admin', actorEmail: EMAILS['uid-admin'], actorRole: 'admin', ts: NOW }), H));
+  check('hostile admin APPEND accessLogs (self) ALLOWED', tryWrite('uid-admin', 'accessLogs/l1', mkAccess({ uid: 'uid-admin', email: EMAILS['uid-admin'], role: 'admin', ts: NOW }), H));
+  check('hostile admin BAN user (userModeration) ALLOWED', tryWrite('uid-admin', 'userModeration/uid-user', mkMod({ banned: true, banReason: '규칙 위반', banBy: 'uid-admin', banAt: NOW, updatedAt: NOW, updatedBy: 'uid-admin' }), H));
+  check('hostile admin BAN ip (ipBans) ALLOWED', tryWrite('uid-admin', 'ipBans/ip4_203_0_113_9', mkIpban({ createdAt: NOW, banAt: NOW, updatedAt: NOW, updatedBy: 'uid-admin' }), H));
+  check('hostile admin WRITE settings in permissions-all-false root ALLOWED', tryWrite('uid-admin', 'settings/maintenanceMode', false, HF));
+  check('hostile admin CREATE note in permissions-all-false root ALLOWED', tryWrite('uid-admin', 'notes/n-new-f', mkNote({ title: '관리자 생성 F', revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-admin', updatedBy: 'uid-admin' }), HF));
+
+  // ── 3) 불변식은 ADMIN 에게도 그대로 엄격하다 (validate·하드 삭제·역할·콘솔 전용) ──
+  check('harsh: hostile admin HARD-DELETE note still DENIED', !tryWrite('uid-admin', 'notes/n-u1', null, H));
+  check('harsh: hostile admin HARD-DELETE noteHistory still DENIED', !tryWrite('uid-admin', 'noteHistory/n-u1/r1', null, H));
+  check('harsh: hostile admin cannot write roles (console-only)', !tryWrite('uid-admin', 'roles/uid-user', 'admin', H));
+  check('harsh: hostile admin cannot lower permissions/admin/* (validate)', (() => { const p = defaultPerms(); p.admin.createNote = false; return !tryWrite('uid-admin', 'permissions', p, H); })());
+  check('harsh: hostile admin cannot write malformed note (validate still strict)', !tryWrite('uid-admin', 'notes/n-u1', editedNote(H.notes['n-u1'], 'uid-admin', { title: 'x'.repeat(201) }), H) && !tryWrite('uid-admin', 'notes/n-u1', Object.assign({}, H.notes['n-u1'], { updatedAt: NOW, updatedBy: 'uid-admin' }), H));
+  check('harsh: hostile admin cannot overwrite adminLogs (append-only, self actor)', !tryWrite('uid-admin', 'adminLogs/g0', mkLog({ ts: NOW }), buildRoot((r) => { r.adminLogs.g0 = mkLog({ ts: T0 }); })));
+  check('harsh: hostile admin cannot ban admin-role account (anti-lockout)', !tryWrite('uid-admin', 'userModeration/uid-admin', mkMod({ banned: true, banReason: 'x', banBy: 'uid-admin', banAt: NOW, updatedAt: NOW, updatedBy: 'uid-admin' }), H));
+
+  // ── 4) 비관리자(user / subadmin)는 같은 적대적 환경에서 계속 거부된다 ──
+  check('harsh: user cannot create note (maintenance + no permissions)', !tryWrite('uid-user', 'notes/n-new2', mkNote({ revNumber: 1, createdAt: NOW, updatedAt: NOW, createdBy: 'uid-user', updatedBy: 'uid-user' }), H));
+  check('harsh: user cannot edit own note (maintenance)', !tryWrite('uid-user', 'notes/n-u1', editedNote(H.notes['n-u1'], 'uid-user', { title: 'x' }), H));
+  check('harsh: user cannot edit own note when permissions all false', !tryWrite('uid-user', 'notes/n-u1', editedNote(HF.notes['n-u1'], 'uid-user', { title: 'x' }), HF));
+  check('harsh: user cannot read users parent', !tryRead('uid-user', 'users', H));
+  check('harsh: user cannot read noteHistory', !tryRead('uid-user', 'noteHistory/n-u1/r1', H));
+  check('harsh: user cannot read /notes parent', !tryRead('uid-user', 'notes', H));
+  check('harsh: subadmin cannot read notes parent', !tryRead('uid-sub', 'notes', H));
+  check('harsh: subadmin cannot read noteHistory', !tryRead('uid-sub', 'noteHistory/n-u1/r1', H));
+  check('harsh: user cannot write settings', !tryWrite('uid-user', 'settings/maxNotesPerUser', 99, H));
+  check('harsh: user cannot write another user\'s emailIndex', !tryWrite('uid-user', 'emailIndex/other@note,test', { uid: 'uid-other', email: EMAILS['uid-other'], createdAt: NOW }, H));
+  check('harsh: user cannot overwrite existing emailIndex key', !tryWrite('uid-user', 'emailIndex/user@note,test', { uid: 'uid-user', email: EMAILS['uid-user'], createdAt: NOW }, H));
+  check('harsh: user cannot write another user\'s realtimePresence', !tryWrite('uid-user', 'realtimePresence/n-u1/uid-other', mkPresence({ email: EMAILS['uid-other'], lastSeen: NOW }), H));
+  check('harsh: unauth cannot read root', !tryRead(null, '', H));
+  check('harsh: unauth cannot read a note', !tryRead(null, 'notes/n-u1', H));
+
+  // ── 5) 정적 전수 스윕: 규칙 트리의 모든 노드에서 ADMIN 읽기/쓰기 보장 ──
+  const RR = RULES.rules;
+  const hasAdmin = (e) => typeof e === 'string' && e.indexOf(ADMIN_EXPR) >= 0;
+  const allNodes = [];
+  (function walk(node, path, ancRead, ancWrite) {
+    if (!node || typeof node !== 'object') return;
+    const readOk = ancRead || hasAdmin(node['.read']);
+    const writeOk = ancWrite || hasAdmin(node['.write']);
+    allNodes.push({ path, node, readOk, writeOk });
+    Object.keys(node).forEach((k) => { if (k.charAt(0) !== '.') walk(node[k], path ? path + '/' + k : k, readOk, writeOk); });
+  })(RR, '', false, false);
+  check('sweep: scanned the whole rules tree (150+ nodes)', allNodes.length > 150, 'nodes=' + allNodes.length);
+  const readGaps = allNodes.filter((n) => !n.readOk).map((n) => n.path || '/');
+  check('sweep: every rule node path has an ADMIN-capable .read (ancestor-or-self)', readGaps.length === 0, readGaps.slice(0, 8).join(', '));
+  const writeGaps = allNodes.filter((n) => !n.writeOk);
+  const isContainer = (n) => Object.keys(n.node).some((k) => k.charAt(0) !== '.');
+  const isLockedContainer = (n) => isContainer(n) && (n.node['.write'] === false || n.node['.write'] === undefined);
+  const isOtherGuard = (n) => n.path.slice(-6) === '$other' && n.node['.validate'] === false;
+  const isRoles = (n) => n.path === 'roles' || n.path.indexOf('roles/') === 0;
+  const isAppendLog = (n) => /^(adminLogs|accessLogs)(\/\$logId(\/.*)?)?$/.test(n.path);
+  const unexplained = writeGaps.filter((n) => !(n.path === '' || isLockedContainer(n) || isRoles(n) || isAppendLog(n) || isOtherGuard(n))).map((n) => n.path || '/');
+  check('sweep: every write node not covered by ADMIN is a documented exception (locked container / $other guard / console-only roles / append-only self logs)', unexplained.length === 0, unexplained.slice(0, 8).join(', '));
+  const containerList = writeGaps.filter((n) => n.path === '' || isLockedContainer(n));
+  const deadContainers = containerList.filter((n) => !isRoles(n) && !isAppendLog(n)).filter((n) => {
+    const pre = n.path ? n.path + '/' : '';
+    return !allNodes.some((m) => m !== n && m.path.indexOf(pre) === 0 && hasAdmin(m.node['.write']));
+  }).map((n) => n.path || '/');
+  check('sweep: every locked container has a descendant data rule granting ADMIN write', deadContainers.length === 0, deadContainers.slice(0, 8).join(', '));
+  const salted = writeGaps.filter((n) => isRoles(n) || isAppendLog(n)).map((n) => n.path || '/');
+  check('sweep: console-only roles & append-only log subtrees are the only role-actor exceptions', salted.length > 0 && salted.every((p) => p === 'roles' || p.indexOf('roles/') === 0 || /^(adminLogs|accessLogs)(\/\$logId(\/.*)?)?$/.test(p)));
+
+  // ── 6) 정적 린트: 새 ADMIN 우회가 규칙 원문에 실제로 들어갔는지 ──
+  check('static: root .read grants ADMIN (admin can read every path)', hasAdmin(RR['.read']) && RR['.write'] === false);
+  check('static: emailIndex write has ADMIN bypass', hasAdmin(RR.emailIndex.$emailKey['.write']));
+  check('static: userLimitReqIndex write has ADMIN bypass', hasAdmin(RR.userLimitReqIndex.$uid.$reqId['.write']));
+  check('static: realtimePresence write has ADMIN bypass outside auth.uid === $uid', hasAdmin(RR.realtimePresence.$noteId.$uid['.write']) && /auth != null && \(auth != null && root\.child\('roles'\)\.child\(auth\.uid\)\.val\(\) === 'admin' \|\| \(auth\.uid === \$uid/.test(RR.realtimePresence.$noteId.$uid['.write']));
+  check('static: limitRequests create validate allows ADMIN on behalf of another uid', RR.limitRequests.$reqId['.validate'].includes("|| newData.child('uid').val() === auth.uid)"));
+}
+
 /* ════════════════════════════ SUMMARY ══════════════════════════════════════ */
 console.log('');
 console.log('════════ Personal Note rules check ════════');
